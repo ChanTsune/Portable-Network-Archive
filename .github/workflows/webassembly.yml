@@ -41,6 +41,7 @@ jobs:
           - wasm32-unknown-unknown
           - wasm32-wasip1
           - wasm32-wasip2
+          - wasm32-wasip3
         include:
           - target: wasm32-unknown-emscripten
             container: emscripten/emsdk:7.0.5@sha256:b65cf3fb6a6737d45401458342164e1e5a1f20b5917bc4dc6c445bae6a0f10c1
@@ -51,6 +52,9 @@ jobs:
             container: ghcr.io/portable-network-archive/wasi-sdk-gh-actions:wasi-sdk-34@sha256:62903718d400dd73aa95de752c44a15420a2da5e51e23d7027f95c647a78d592
             runner: ubuntu-24.04-arm
           - target: wasm32-wasip2
+            container: ghcr.io/portable-network-archive/wasi-sdk-gh-actions:wasi-sdk-34@sha256:62903718d400dd73aa95de752c44a15420a2da5e51e23d7027f95c647a78d592
+            runner: ubuntu-24.04-arm
+          - target: wasm32-wasip3
             container: ghcr.io/portable-network-archive/wasi-sdk-gh-actions:wasi-sdk-34@sha256:62903718d400dd73aa95de752c44a15420a2da5e51e23d7027f95c647a78d592
             runner: ubuntu-24.04-arm
 
@@ -75,13 +79,13 @@ jobs:
         with:
           github_token: ${{ github.token }}
       - if: ${{ startsWith(matrix.target, 'wasm32-wasi') }}
-        name: Run test
+        name: Run libpna tests
         run: |
           cargo test -p libpna --locked --target "$TARGET" -- --nocapture
         env:
           TARGET: ${{ matrix.target }}
-      - if: ${{ startsWith(matrix.target, 'wasm32-wasi') && startsWith(matrix.rust, 'nightly')}}
-        name: Run test
+      - if: ${{ startsWith(matrix.rust, 'nightly') && (matrix.target == 'wasm32-wasip1' || matrix.target == 'wasm32-wasip2') }}
+        name: Run CLI tests
         run: |
           cargo test --locked --target "$TARGET" -- --nocapture
         env:
