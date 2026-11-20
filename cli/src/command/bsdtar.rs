@@ -26,8 +26,8 @@ use crate::{
     utils::{self, BsdGlobMatcher, VCS_FILES, fs::HardlinkResolver},
 };
 use clap::{ArgAction, ArgGroup, Args, Parser, ValueHint, builder::ArgPredicate};
-use pna::Archive;
 use pna::prelude::PathPartExt;
+use pna::{Archive, KdfCostLimits};
 use std::{
     env, io,
     path::{Path, PathBuf},
@@ -1596,6 +1596,7 @@ fn run_update(args: BsdtarCommand, umask: Umask) -> anyhow::Result<()> {
     run_update_archive(
         &mut source,
         password,
+        KdfCostLimits::unbounded(),
         &create_options,
         target_items,
         false,
