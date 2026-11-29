@@ -775,6 +775,7 @@ mod tests {
         malformed[24..26].copy_from_slice(&2u16.to_le_bytes());
         assert!(validate(&malformed).is_err(), "ACE count exceeds ACL");
         let mut malformed = sd.clone();
+        malformed.insert(20, 0);
         malformed[16..20].copy_from_slice(&21u32.to_le_bytes());
         assert!(validate(&malformed).is_err(), "unaligned ACL offset");
 
