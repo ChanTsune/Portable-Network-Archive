@@ -37,7 +37,7 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-fn query(handle: *mut c_void, info: u32) -> io::Result<Vec<u8>> {
+fn query_raw(handle: *mut c_void, info: u32) -> io::Result<Vec<u8>> {
     let mut needed = 0u32;
     // SAFETY: the first call determines the required security descriptor size.
     unsafe { GetKernelObjectSecurity(handle, info, std::ptr::null_mut(), 0, &mut needed) };
@@ -53,6 +53,11 @@ fn query(handle: *mut c_void, info: u32) -> io::Result<Vec<u8>> {
         return Err(io::Error::last_os_error());
     }
     bytes.truncate(needed as usize);
+    Ok(bytes)
+}
+
+fn query(handle: *mut c_void, info: u32) -> io::Result<Vec<u8>> {
+    let bytes = query_raw(handle, info)?;
     if bytes.len() < 20 || bytes[4..12] != [0u8; 8] {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -693,6 +698,66 @@ mod tests {
             for ace in audit.iter().chain(&label) {
                 assert!(expected.contains(ace), "combined query lost an ACE");
             }
+
+            // The backup path may return owner/group as well as both ACLs.
+            // Compare native ACE sequences, not offsets or descriptor bytes.
+            const BACKUP: u32 = 0x0001_0000;
+            for mask in [BACKUP, BACKUP | 3 | DACL | SACL | LABEL] {
+                let observation = query_raw(handle.raw().0, mask)
+                    .and_then(|sd| sacl_aces(&sd))
+                    .map(|aces| aces == expected);
+                eprintln!("backup query probe: mask={mask:#010x}, same_sacl={observation:?}");
+            }
+
+            // Independent partial-application counterexample: the target
+            // already contains a label. Apply only a different audit ACL;
+            // determine whether the unrequested label survives.
+            let partial = folder.join("partial.tmp");
+            std::fs::write(&partial, b"ACL")?;
+            let partial_handle = open_write_acl(&partial, true, true)?;
+            // SAFETY: descriptor and handle are live.
+            if unsafe {
+                SetKernelObjectSecurity(
+                    partial_handle.raw().0,
+                    SACL | LABEL,
+                    descriptor.0.cast_const(),
+                )
+            } == 0
+            {
+                return Err(at("initialize partial target", io::Error::last_os_error()));
+            }
+            let audit_sddl: Vec<u16> = "S:(AU;SA;FW;;;WD)\0".encode_utf16().collect();
+            let mut audit_descriptor = std::ptr::null_mut();
+            // SAFETY: the SDDL is terminated and the output pointer is valid.
+            if unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    audit_sddl.as_ptr(),
+                    1,
+                    &mut audit_descriptor,
+                    std::ptr::null_mut(),
+                )
+            } == 0
+            {
+                return Err(at("parse alternate audit", io::Error::last_os_error()));
+            }
+            let audit_descriptor = Descriptor(audit_descriptor);
+            // SAFETY: descriptor and handle are live.
+            if unsafe {
+                SetKernelObjectSecurity(
+                    partial_handle.raw().0,
+                    SACL,
+                    audit_descriptor.0.cast_const(),
+                )
+            } == 0
+            {
+                return Err(at("apply audit only", io::Error::last_os_error()));
+            }
+            let partial_read = open_read_acl(&partial, true, true)?;
+            let partial_audit = sacl_aces(&query(partial_read.raw().0, SACL)?)?;
+            let partial_label = sacl_aces(&query(partial_read.raw().0, LABEL)?)?;
+            assert_ne!(partial_audit, audit, "audit-only change did not take effect");
+            assert_eq!(partial_label, label, "unrequested label changed");
+            eprintln!("partial SACL probe: audit changed, label preserved");
 
             let captured = capture(&source, true)?.expect("captured source ACL");
             let original = AclChunk::from_bytes(captured.data())?;
