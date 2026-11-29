@@ -415,7 +415,10 @@ mod tests {
             restore(&target, &acl, true)?;
             let target_acl = snapshot(&target, true)?;
             assert!(target_acl.is_some(), "target ACL was not captured");
-            assert_ne!(before, target_acl, "fixture must distinguish link and target");
+            assert_ne!(
+                before, target_acl,
+                "fixture must distinguish link and target"
+            );
             assert_eq!(snapshot(&link, true)?, target_acl);
             assert_eq!(snapshot(&link, false)?, before);
             eprintln!("Darwin no-follow capture isolated the symbolic link");
