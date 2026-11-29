@@ -428,16 +428,28 @@ fn validate_windows(data: &[u8]) -> io::Result<()> {
             if control & present == 0 {
                 return Err(invalid("Windows ACL offset without PRESENT control bit"));
             }
+            if offset < 20 || offset % 4 != 0 {
+                return Err(invalid("invalid Windows ACL offset"));
+            }
             let header = descriptor
                 .get(offset..offset.saturating_add(8))
                 .ok_or_else(|| invalid("Windows ACL offset out of range"))?;
             let acl_size = u16::from_le_bytes([header[2], header[3]]) as usize;
-            if acl_size < 8
-                || descriptor
-                    .get(offset..offset.saturating_add(acl_size))
-                    .is_none()
-            {
-                return Err(invalid("Windows ACL size out of range"));
+            let acl = descriptor
+                .get(offset..offset.saturating_add(acl_size))
+                .filter(|acl| acl.len() >= 8)
+                .ok_or_else(|| invalid("Windows ACL size out of range"))?;
+            let count = u16::from_le_bytes([header[4], header[5]]);
+            let mut cursor = 8;
+            for _ in 0..count {
+                let ace = acl
+                    .get(cursor..cursor + 4)
+                    .ok_or_else(|| invalid("truncated Windows ACE header"))?;
+                let size = u16::from_le_bytes([ace[2], ace[3]]) as usize;
+                if size < 4 || size % 4 != 0 || size > acl.len() - cursor {
+                    return Err(invalid("invalid Windows ACE size"));
+                }
+                cursor += size;
             }
         }
     }
@@ -736,6 +748,44 @@ mod tests {
         // Neither PRESENT nor offset means an absent ACL, not a NULL ACL.
         sd[2..4].copy_from_slice(&0x8000u16.to_le_bytes());
         validate(&sd).unwrap();
+    }
+
+    #[test]
+    fn windows_acl_offsets_and_ace_boundaries() {
+        let mut sd = vec![0u8; 32];
+        sd[0] = 1;
+        sd[2..4].copy_from_slice(&0x8004u16.to_le_bytes());
+        sd[16..20].copy_from_slice(&20u32.to_le_bytes());
+        // Unknown ACE type: opaque data can be retained, but only within
+        // the ACL's declared bounds. Native applicability is a separate check.
+        sd[20..32].copy_from_slice(&[2, 0, 12, 0, 1, 0, 0, 0, 0xfe, 0, 4, 0]);
+        let validate = |sd: &[u8]| {
+            let mut payload = vec![1u8];
+            payload.extend_from_slice(sd);
+            AclChunk::new(WINDOWS_NT, payload).unwrap().validate()
+        };
+        validate(&sd).unwrap();
+
+        for size in [0u16, 2, 5, 8] {
+            let mut malformed = sd.clone();
+            malformed[30..32].copy_from_slice(&size.to_le_bytes());
+            assert!(validate(&malformed).is_err(), "invalid ACE size {size}");
+        }
+        let mut malformed = sd.clone();
+        malformed[24..26].copy_from_slice(&2u16.to_le_bytes());
+        assert!(validate(&malformed).is_err(), "ACE count exceeds ACL");
+        let mut malformed = sd.clone();
+        malformed[16..20].copy_from_slice(&21u32.to_le_bytes());
+        assert!(validate(&malformed).is_err(), "unaligned ACL offset");
+
+        // An ACL pointer into the SD header is not a valid ACL location,
+        // even if the bytes happen to look like an empty ACL header.
+        let mut malformed = vec![0u8; 32];
+        malformed[0] = 1;
+        malformed[2..4].copy_from_slice(&0x8004u16.to_le_bytes());
+        malformed[12..16].copy_from_slice(&[2, 0, 8, 0]);
+        malformed[16..20].copy_from_slice(&12u32.to_le_bytes());
+        assert!(validate(&malformed).is_err(), "ACL overlaps SD header");
     }
 
     #[test]
