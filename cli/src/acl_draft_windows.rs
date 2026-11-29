@@ -748,6 +748,160 @@ mod tests {
             assert_eq!(partial_label, label, "unrequested label changed");
             eprintln!("partial SACL probe: audit changed, label preserved");
 
+            // Project a descriptor returned by the backup API, not a synthetic
+            // descriptor. Owner/group provenance is outside the ACL payload.
+            let backup = query_raw(handle.raw().0, BACKUP)?;
+            let mut projected = backup[..20].to_vec();
+            projected[4..20].fill(0);
+            let control = u16::from_le_bytes([backup[2], backup[3]]) & !0x0003;
+            projected[2..4].copy_from_slice(&control.to_le_bytes());
+            for field in [12usize, 16] {
+                let offset =
+                    u32::from_le_bytes(backup[field..field + 4].try_into().unwrap()) as usize;
+                if offset == 0 {
+                    continue;
+                }
+                let header = backup
+                    .get(offset..offset + 8)
+                    .ok_or_else(|| io::Error::other("truncated backup ACL header"))?;
+                let size = u16::from_le_bytes([header[2], header[3]]) as usize;
+                let acl = backup
+                    .get(offset..offset + size)
+                    .ok_or_else(|| io::Error::other("truncated backup ACL"))?;
+                let new_offset = projected.len() as u32;
+                projected[field..field + 4].copy_from_slice(&new_offset.to_le_bytes());
+                projected.extend_from_slice(acl);
+            }
+            #[link(name = "advapi32")]
+            unsafe extern "system" {
+                fn IsValidSecurityDescriptor(descriptor: *const c_void) -> i32;
+            }
+            #[link(name = "ntdll")]
+            unsafe extern "system" {
+                fn RtlValidRelativeSecurityDescriptor(
+                    descriptor: *const c_void,
+                    length: u32,
+                    information: u32,
+                ) -> u8;
+            }
+            let mut aligned = vec![0u32; projected.len().div_ceil(4)];
+            // SAFETY: the allocated buffer is aligned and large enough.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    projected.as_ptr(),
+                    aligned.as_mut_ptr().cast::<u8>(),
+                    projected.len(),
+                );
+            }
+            let base = aligned.as_ptr().cast::<c_void>();
+            // SAFETY: base points to the live aligned descriptor.
+            let valid = unsafe {
+                IsValidSecurityDescriptor(base) != 0
+                    && RtlValidRelativeSecurityDescriptor(
+                        base,
+                        projected.len() as u32,
+                        DACL | SACL,
+                    ) != 0
+            };
+            assert!(valid, "projected backup descriptor is not native-valid");
+            assert_eq!(sacl_aces(&projected)?, expected);
+            let mut payload = vec![3u8];
+            payload.extend_from_slice(&projected);
+            let projection = AclChunk::new(pna::acl::WINDOWS_NT, payload)?;
+            projection.validate()?;
+            eprintln!("backup projection probe: ownerless native validation passed");
+
+            // A resource-attribute ACE has actual opaque claim data. Observe
+            // fixture creation, backup retrieval, PNA roundtrip and application
+            // separately; failure to install it is not a wire-format failure.
+            let resource_probe = (|| -> io::Result<()> {
+                let text: Vec<u16> = "S:(RA;;;;;WD;(\"PnaProbe\",TU,0,42))\0"
+                    .encode_utf16()
+                    .collect();
+                let mut raw = std::ptr::null_mut();
+                // SAFETY: text is terminated and raw is writable.
+                if unsafe {
+                    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                        text.as_ptr(),
+                        1,
+                        &mut raw,
+                        std::ptr::null_mut(),
+                    )
+                } == 0
+                {
+                    return Err(at("parse resource attribute", io::Error::last_os_error()));
+                }
+                let resource = Descriptor(raw);
+                let resource_source = folder.join("resource-source.tmp");
+                let resource_destination = folder.join("resource-destination.tmp");
+                std::fs::write(&resource_source, b"ACL")?;
+                std::fs::write(&resource_destination, b"ACL")?;
+                let source_handle = open_write_acl(&resource_source, true, true)?;
+                // SAFETY: resource is a live native descriptor.
+                if unsafe {
+                    SetKernelObjectSecurity(
+                        source_handle.raw().0,
+                        ATTRIBUTE,
+                        resource.0.cast_const(),
+                    )
+                } == 0
+                {
+                    return Err(at("install resource attribute", io::Error::last_os_error()));
+                }
+                let read = open_read_acl(&resource_source, true, true)?;
+                let expected = sacl_aces(&query(read.raw().0, ATTRIBUTE)?)?;
+                assert!(expected.iter().any(|ace| ace[0] == 0x12));
+                let backup_aces = sacl_aces(&query_raw(read.raw().0, BACKUP)?)?;
+                for ace in &expected {
+                    assert!(backup_aces.contains(ace), "backup lost resource ACE");
+                }
+                let captured = capture(&resource_source, true)?.expect("resource ACL");
+                let original = AclChunk::from_bytes(captured.data())?;
+                assert_eq!(original.payload()[0], 3);
+                let mut archive_bytes = Vec::new();
+                {
+                    let mut archive = Archive::write_header(&mut archive_bytes)?;
+                    let mut builder = FileEntryBuilder::new("resource.txt".into())?;
+                    builder.add_extra_chunk(captured);
+                    archive.add_entry(builder.build()?)?;
+                    archive.finalize()?;
+                }
+                let mut archive = Archive::read_header(&archive_bytes[..])?;
+                let entry = archive.entries().skip_solid().next().unwrap()?;
+                let decoded = entry.acl_chunk()?.expect("resource ACL in archive");
+                assert_eq!(decoded, original);
+                let sd = &decoded.payload()[1..];
+                let archived_aces = sacl_aces(sd)?;
+                for ace in &expected {
+                    assert!(archived_aces.contains(ace), "archive lost resource ACE");
+                }
+                let mut aligned = vec![0u32; sd.len().div_ceil(4)];
+                // SAFETY: aligned has enough storage for the descriptor.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        sd.as_ptr(),
+                        aligned.as_mut_ptr().cast::<u8>(),
+                        sd.len(),
+                    );
+                }
+                let destination_handle = open_write_acl(&resource_destination, true, true)?;
+                // SAFETY: the archived descriptor is aligned and live.
+                if unsafe {
+                    SetKernelObjectSecurity(
+                        destination_handle.raw().0,
+                        ATTRIBUTE,
+                        aligned.as_ptr().cast(),
+                    )
+                } == 0
+                {
+                    return Err(at("restore resource attribute", io::Error::last_os_error()));
+                }
+                let read = open_read_acl(&resource_destination, true, true)?;
+                assert_eq!(sacl_aces(&query(read.raw().0, ATTRIBUTE)?)?, expected);
+                Ok(())
+            })();
+            eprintln!("resource attribute probe: {resource_probe:?}");
+
             let captured = capture(&source, true)?.expect("captured source ACL");
             let original = AclChunk::from_bytes(captured.data())?;
             assert_eq!(
