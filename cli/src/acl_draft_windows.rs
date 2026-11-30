@@ -701,19 +701,29 @@ mod tests {
                 let full = query_raw(handle.raw().0, BACKUP | 3 | DACL | SACL | LABEL)?;
                 let only = query(handle.raw().0, DACL | SACL | LABEL)?;
                 let acl_bytes = |sd: &[u8], field: usize| -> io::Result<Option<Vec<u8>>> {
-                    let offset = u32::from_le_bytes(sd[field..field + 4].try_into().unwrap()) as usize;
+                    let offset =
+                        u32::from_le_bytes(sd[field..field + 4].try_into().unwrap()) as usize;
                     if offset == 0 {
                         return Ok(None);
                     }
-                    let header = sd.get(offset..offset + 8).ok_or(io::ErrorKind::InvalidData)?;
+                    let header = sd
+                        .get(offset..offset + 8)
+                        .ok_or(io::ErrorKind::InvalidData)?;
                     let size = u16::from_le_bytes([header[2], header[3]]) as usize;
-                    Ok(Some(sd.get(offset..offset + size).ok_or(io::ErrorKind::InvalidData)?.to_vec()))
+                    Ok(Some(
+                        sd.get(offset..offset + size)
+                            .ok_or(io::ErrorKind::InvalidData)?
+                            .to_vec(),
+                    ))
                 };
                 let full_control = u16::from_le_bytes([full[2], full[3]]);
                 let only_control = u16::from_le_bytes([only[2], only[3]]);
                 let dacl_equal = acl_bytes(&full, 16)? == acl_bytes(&only, 16)?;
                 let sacl_equal = sacl_aces(&full)? == sacl_aces(&only)?;
-                eprintln!("backup projection: owner_group={:?}, full_control={full_control:#06x}, only_control={only_control:#06x}, dacl_equal={dacl_equal}, sacl_equal={sacl_equal}", &full[4..12]);
+                eprintln!(
+                    "backup projection: owner_group={:?}, full_control={full_control:#06x}, only_control={only_control:#06x}, dacl_equal={dacl_equal}, sacl_equal={sacl_equal}",
+                    &full[4..12]
+                );
                 Ok(())
             })();
             eprintln!("backup projection result: {projection:?}");
@@ -1185,6 +1195,112 @@ mod tests {
                 Ok(())
             })();
             eprintln!("resource attribute probe: {resource_probe:?}");
+
+            // Individual category success does not establish that Windows
+            // preserves their relative order when they coexist. Construct an
+            // actual five-category SACL using the independently installed
+            // fixtures, then archive and restore the combined descriptor.
+            let mixed_probe = (|| -> io::Result<()> {
+                const MIXED: u32 = DACL | SACL | LABEL | ATTRIBUTE | SCOPE | ACCESS_FILTER;
+                let mixed_source = folder.join("mixed-source.tmp");
+                let mixed_destination = folder.join("mixed-destination.tmp");
+                std::fs::write(&mixed_source, b"ACL")?;
+                std::fs::write(&mixed_destination, b"ACL")?;
+
+                let set_descriptor = |path: &Path, mask: u32, sd: &[u8]| -> io::Result<()> {
+                    let mut aligned = vec![0u32; sd.len().div_ceil(4)];
+                    // SAFETY: the allocation is aligned and large enough.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            sd.as_ptr(),
+                            aligned.as_mut_ptr().cast::<u8>(),
+                            sd.len(),
+                        );
+                    }
+                    let handle = open_write_acl(path, true, true)?;
+                    // SAFETY: the validated descriptor and handle are live.
+                    if unsafe {
+                        SetKernelObjectSecurity(handle.raw().0, mask, aligned.as_ptr().cast())
+                    } == 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                };
+
+                let fixtures = [
+                    (source.clone(), DACL | SACL | LABEL),
+                    (folder.join("scope-source.tmp"), SCOPE),
+                    (folder.join("access-filter-source.tmp"), ACCESS_FILTER),
+                    (folder.join("resource-source.tmp"), ATTRIBUTE),
+                ];
+                let mut all_expected = Vec::new();
+                for (path, mask) in fixtures {
+                    let read = open_read_acl(&path, true, true)?;
+                    let sd = query(read.raw().0, mask)?;
+                    all_expected.extend(sacl_aces(&sd)?);
+                    set_descriptor(&mixed_source, mask, &sd)
+                        .map_err(|e| at("install mixed category", e))?;
+                }
+                let read = open_read_acl(&mixed_source, true, true)?;
+                let native = query(read.raw().0, MIXED)?;
+                let expected = sacl_aces(&native)?;
+                for ace_type in [0x02, 0x11, 0x12, 0x13, 0x15] {
+                    assert!(expected.iter().any(|ace| ace[0] == ace_type));
+                }
+                let mut expected_sorted = expected.clone();
+                expected_sorted.sort();
+                all_expected.sort();
+                assert_eq!(expected_sorted, all_expected, "mixed installation lost ACEs");
+
+                let raw = capture(&mixed_source, true)?.expect("mixed ACL");
+                let original = AclChunk::from_bytes(raw.data())?;
+                assert_eq!(original.payload()[0], 3);
+                assert_eq!(sacl_aces(&original.payload()[1..])?, expected);
+
+                let mut bytes = Vec::new();
+                {
+                    let mut archive = Archive::write_header(&mut bytes)?;
+                    let mut builder = FileEntryBuilder::new("mixed.txt".into())?;
+                    builder.add_extra_chunk(raw);
+                    archive.add_entry(builder.build()?)?;
+                    archive.finalize()?;
+                }
+                let mut archive = Archive::read_header(&bytes[..])?;
+                let entry = archive.entries().skip_solid().next().unwrap()?;
+                let decoded = entry.acl_chunk()?.expect("mixed ACL in archive");
+                assert_eq!(decoded, original);
+
+                // This mask is specific to the actual five-category fixture;
+                // it is not a general claim that TL or unknown ACEs may be
+                // omitted by an extractor.
+                set_descriptor(&mixed_destination, MIXED, &decoded.payload()[1..])
+                    .map_err(|e| at("restore mixed descriptor", e))?;
+                let read = open_read_acl(&mixed_destination, true, true)?;
+                let observed = query(read.raw().0, MIXED)?;
+                assert_eq!(
+                    sacl_aces(&observed)?,
+                    expected,
+                    "mixed ACE order or bytes changed"
+                );
+                let dacl = |sd: &[u8]| -> io::Result<Vec<u8>> {
+                    let offset = u32::from_le_bytes(sd[16..20].try_into().unwrap()) as usize;
+                    if offset == 0 {
+                        return Err(io::Error::other("missing mixed DACL"));
+                    }
+                    let header = sd
+                        .get(offset..offset + 8)
+                        .ok_or(io::ErrorKind::InvalidData)?;
+                    let size = u16::from_le_bytes([header[2], header[3]]) as usize;
+                    Ok(sd
+                        .get(offset..offset + size)
+                        .ok_or(io::ErrorKind::InvalidData)?
+                        .to_vec())
+                };
+                assert_eq!(dacl(&observed)?, dacl(&native)?);
+                Ok(())
+            })();
+            eprintln!("mixed five-category archive roundtrip: {mixed_probe:?}");
 
             let captured = capture(&source, true)?.expect("captured source ACL");
             let original = AclChunk::from_bytes(captured.data())?;
