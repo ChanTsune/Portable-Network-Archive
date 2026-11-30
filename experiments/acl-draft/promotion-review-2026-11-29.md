@@ -42,3 +42,7 @@ Remaining non-Windows gates: normative unknown ACE/flag rules and POSIX default-
 ## 2026-11-30 independent POSIX count experiment
 
 Executed JS enumeration of access states unrecorded/3/5 and default states unrecorded/absent/3/5, excluding both unrecorded. 11 states; zero for both unrecorded and absent gives 9 distinct encodings; default u32 max sentinel gives 11; explicit presence bitmap gives 11. Counts stand for distinct valid ACL fixtures, not native execution. Sentinel cannot collide with a realizable count because minimum two bytes per ACE exceeds u32 chunk length. P2: user scope choice pending; no new field needed if sentinel approach selected. Candidate normative text for P2/N2/N3/D2/W2/W3 in [normative-candidates-2026-11-30.md](normative-candidates-2026-11-30.md). Windows native gates remain open.
+
+## 2026-11-30 backup projection probe
+
+Commit 2d15acf08550447bf9f271ef5f1db4457d4c0ef2 adds a native comparison of BACKUP|OWNER|GROUP|DACL|SACL|LABEL versus DACL|SACL|LABEL on the same file/handle. It reports owner/group offsets, both control words, DACL byte equality and SACL ACE sequence equality independently of the later full-mask setter failure. W1/W4 remain awaiting native evidence; no claim of successful projection yet. A DACL byte mismatch requires distinguishing padding/header differences from ACE differences before rejecting the representation. The earlier audit-only result does not establish category clearing or other category applicability.
