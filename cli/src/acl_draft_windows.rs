@@ -695,6 +695,29 @@ mod tests {
                 eprintln!("backup query probe: mask={mask:#010x}, same_sacl={observation:?}");
             }
 
+            // Compare the full backup descriptor with the ACL-only projection.
+            // Offsets and owner/group defaulting are not ACL semantics.
+            let projection = (|| -> io::Result<()> {
+                let full = query_raw(handle.raw().0, BACKUP | 3 | DACL | SACL | LABEL)?;
+                let only = query(handle.raw().0, DACL | SACL | LABEL)?;
+                let acl_bytes = |sd: &[u8], field: usize| -> io::Result<Option<Vec<u8>>> {
+                    let offset = u32::from_le_bytes(sd[field..field + 4].try_into().unwrap()) as usize;
+                    if offset == 0 {
+                        return Ok(None);
+                    }
+                    let header = sd.get(offset..offset + 8).ok_or(io::ErrorKind::InvalidData)?;
+                    let size = u16::from_le_bytes([header[2], header[3]]) as usize;
+                    Ok(Some(sd.get(offset..offset + size).ok_or(io::ErrorKind::InvalidData)?.to_vec()))
+                };
+                let full_control = u16::from_le_bytes([full[2], full[3]]);
+                let only_control = u16::from_le_bytes([only[2], only[3]]);
+                let dacl_equal = acl_bytes(&full, 16)? == acl_bytes(&only, 16)?;
+                let sacl_equal = sacl_aces(&full)? == sacl_aces(&only)?;
+                eprintln!("backup projection: owner_group={:?}, full_control={full_control:#06x}, only_control={only_control:#06x}, dacl_equal={dacl_equal}, sacl_equal={sacl_equal}", &full[4..12]);
+                Ok(())
+            })();
+            eprintln!("backup projection result: {projection:?}");
+
             // Independent partial-application counterexample: the target
             // already contains a label. Apply only a different audit ACL;
             // determine whether the unrequested label survives.
