@@ -1396,6 +1396,25 @@ mod tests {
                 // PRESENT, DEFAULTED, AUTO_INHERIT_REQ, AUTO_INHERITED, PROTECTED.
                 Ok((control & 0x2a30, aces))
             };
+            let archive_state = |sd: &[u8]| -> io::Result<AclChunk> {
+                let mut payload = vec![2u8];
+                payload.extend_from_slice(sd);
+                let chunk = AclChunk::new(pna::acl::WINDOWS_NT, payload)?;
+                chunk.validate()?;
+                let mut bytes = Vec::new();
+                {
+                    let mut archive = Archive::write_header(&mut bytes)?;
+                    let mut builder = FileEntryBuilder::new("state.txt".into())?;
+                    builder.add_extra_chunk(chunk.clone().into_raw_chunk());
+                    archive.add_entry(builder.build()?)?;
+                    archive.finalize()?;
+                }
+                let mut archive = Archive::read_header(&bytes[..])?;
+                let entry = archive.entries().skip_solid().next().unwrap()?;
+                let decoded = entry.acl_chunk()?.expect("recorded SACL state");
+                assert_eq!(decoded, chunk);
+                Ok(decoded)
+            };
             for (name, control, empty, mask) in [
                 ("absent", 0x8000u16, false, SACL),
                 ("null", 0x8010, false, SACL),
@@ -1411,25 +1430,6 @@ mod tests {
                         sd.extend_from_slice(&[2, 0, 8, 0, 0, 0, 0, 0]);
                     }
 
-                    let archive_state = |sd: &[u8]| -> io::Result<AclChunk> {
-                        let mut payload = vec![2u8];
-                        payload.extend_from_slice(sd);
-                        let chunk = AclChunk::new(pna::acl::WINDOWS_NT, payload)?;
-                        chunk.validate()?;
-                        let mut bytes = Vec::new();
-                        {
-                            let mut archive = Archive::write_header(&mut bytes)?;
-                            let mut builder = FileEntryBuilder::new("state.txt".into())?;
-                            builder.add_extra_chunk(chunk.clone().into_raw_chunk());
-                            archive.add_entry(builder.build()?)?;
-                            archive.finalize()?;
-                        }
-                        let mut archive = Archive::read_header(&bytes[..])?;
-                        let entry = archive.entries().skip_solid().next().unwrap()?;
-                        let decoded = entry.acl_chunk()?.expect("recorded SACL state");
-                        assert_eq!(decoded, chunk);
-                        Ok(decoded)
-                    };
                     archive_state(&sd)?;
                     let requested = sacl_state(&sd)?;
                     eprintln!("{name}: SACL state archive fixture passed");
@@ -1485,11 +1485,107 @@ mod tests {
                     set_state(dest_write.raw().0, replay_mask, &decoded.payload()[1..])
                         .map_err(|e| at("replay observed SACL state", e))?;
                     let restored = sacl_state(&query(dest_read.raw().0, SACL)?)?;
-                    eprintln!("{name}: SACL observed-state restore exact={}", restored == state);
+                    eprintln!(
+                        "{name}: SACL observed-state restore exact={}",
+                        restored == state
+                    );
                     Ok(())
                 })();
                 eprintln!("{name}: SACL persistent state probe: {outcome:?}");
             }
+
+            // W4: test a genuinely inherited nonempty SACL, not just
+            // a synthetic descriptor with the inherited flag set.
+            let inheritance = (|| -> io::Result<()> {
+                let parent = folder.join("inheritance-parent");
+                let other_parent = folder.join("inheritance-other-parent");
+                std::fs::create_dir_all(&parent)?;
+                std::fs::create_dir_all(&other_parent)?;
+                let text: Vec<u16> = "S:(AU;OICISA;FR;;;WD)\0".encode_utf16().collect();
+                let mut raw = std::ptr::null_mut();
+                // SAFETY: the native parser receives a terminated string.
+                if unsafe {
+                    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                        text.as_ptr(),
+                        1,
+                        &mut raw,
+                        std::ptr::null_mut(),
+                    )
+                } == 0
+                {
+                    return Err(at("parse inheritable audit ACL", io::Error::last_os_error()));
+                }
+                let parent_acl = Descriptor(raw);
+                let parent_handle = open_write_acl(&parent, true, true)?;
+                // SAFETY: the handle and descriptor are live.
+                if unsafe {
+                    SetKernelObjectSecurity(
+                        parent_handle.raw().0,
+                        SACL,
+                        parent_acl.0.cast_const(),
+                    )
+                } == 0
+                {
+                    return Err(at("set parent audit ACL", io::Error::last_os_error()));
+                }
+                let source = parent.join("child.tmp");
+                std::fs::write(&source, b"ACL")?;
+                let read = open_read_acl(&source, true, true)?;
+                let native = query(read.raw().0, SACL)?;
+                let state = sacl_state(&native)?;
+                if !state
+                    .1
+                    .as_ref()
+                    .is_some_and(|aces| aces.iter().any(|ace| ace[1] & 0x10 != 0))
+                {
+                    return Err(io::Error::other("no inherited ACE on native child"));
+                }
+                let combined = query(read.raw().0, DACL | COMPLETE_SACL)?;
+                eprintln!(
+                    "inherited SACL: control={:#06x}, combined state exact={}",
+                    state.0,
+                    sacl_state(&combined)? == state
+                );
+                let decoded = archive_state(&native)?;
+                assert_eq!(sacl_state(&decoded.payload()[1..])?, state);
+                let sd = &decoded.payload()[1..];
+                let mut aligned = vec![0u32; sd.len().div_ceil(4)];
+                // SAFETY: the allocation is aligned and large enough.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        sd.as_ptr(),
+                        aligned.as_mut_ptr().cast::<u8>(),
+                        sd.len(),
+                    );
+                }
+                for (name, target_parent) in
+                    [("same-parent", &parent), ("other-parent", &other_parent)]
+                {
+                    let target = target_parent.join("replayed.tmp");
+                    std::fs::write(&target, b"ACL")?;
+                    let read = open_read_acl(&target, true, true)?;
+                    let write = open_write_acl(&target, true, true)?;
+                    let before = sacl_state(&query(read.raw().0, SACL)?)?;
+                    // SAFETY: write and the archived descriptor remain live.
+                    let status = unsafe {
+                        SetKernelObjectSecurity(write.raw().0, SACL, aligned.as_ptr().cast())
+                    };
+                    if status == 0 {
+                        eprintln!(
+                            "{name}: inherited SACL replay failed: {:?}",
+                            io::Error::last_os_error()
+                        );
+                        continue;
+                    }
+                    let after = sacl_state(&query(read.raw().0, SACL)?)?;
+                    eprintln!(
+                        "{name}: inherited SACL before={before:?}, after={after:?}, exact={}",
+                        after == state
+                    );
+                }
+                Ok(())
+            })();
+            eprintln!("inherited SACL native probe: {inheritance:?}");
 
             let captured = capture(&source, true)?.expect("captured source ACL");
             let original = AclChunk::from_bytes(captured.data())?;
@@ -1596,8 +1692,9 @@ mod tests {
             );
             Ok(())
         })();
-        std::fs::remove_dir_all(folder)?;
-        result
+        let cleanup = std::fs::remove_dir_all(folder);
+        // Preserve the experimental error if cleanup also fails.
+        result.and(cleanup)
     }
 
     #[test]
