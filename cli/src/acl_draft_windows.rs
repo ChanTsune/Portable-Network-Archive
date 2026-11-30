@@ -1311,11 +1311,8 @@ mod tests {
                 let validity = unsafe {
                     (
                         IsValidSecurityDescriptor(base) != 0,
-                        RtlValidRelativeSecurityDescriptor(
-                            base,
-                            native.len() as u32,
-                            DACL | SACL,
-                        ) != 0,
+                        RtlValidRelativeSecurityDescriptor(base, native.len() as u32, DACL | SACL)
+                            != 0,
                     )
                 };
                 eprintln!("mixed native validity: {validity:?}");
@@ -1345,6 +1342,26 @@ mod tests {
                     observed_dacl == expected_dacl
                 );
 
+                // Distinguish reordering from loss, deduplication or changed
+                // ACE bytes. Counts alone cannot prove semantic preservation.
+                let mut sorted_input = expected.clone();
+                let mut sorted_observed = observed_aces.clone();
+                sorted_input.sort();
+                sorted_observed.sort();
+                sorted_input.dedup();
+                sorted_observed.dedup();
+                let input_types: Vec<_> = expected.iter().map(|ace| ace[0]).collect();
+                let observed_types: Vec<_> = observed_aces.iter().map(|ace| ace[0]).collect();
+                let mut input_multiset = expected.clone();
+                let mut observed_multiset = observed_aces.clone();
+                input_multiset.sort();
+                observed_multiset.sort();
+                eprintln!(
+                    "mixed native normalization: input={input_types:?}, observed={observed_types:?}, multiset_equal={}, distinct_bytes_equal={}",
+                    input_multiset == observed_multiset,
+                    sorted_input == sorted_observed
+                );
+
                 // A kernel-normalized source is independently a valid native
                 // capture. Compare against that actual state, not a guessed
                 // canonical order from the initial fixture.
@@ -1364,6 +1381,115 @@ mod tests {
                 Ok(())
             })();
             eprintln!("mixed five-category archive roundtrip: {mixed_probe:?}");
+
+            // W4: distinguish descriptor states from what the filesystem
+            // actually persists. Each case starts with an audit ACE and
+            // uses an independent disposable source and destination.
+            let sacl_state = |sd: &[u8]| -> io::Result<(u16, Option<Vec<Vec<u8>>>)> {
+                let control = u16::from_le_bytes([sd[2], sd[3]]);
+                let offset = u32::from_le_bytes(sd[12..16].try_into().unwrap());
+                let aces = if offset == 0 {
+                    None
+                } else {
+                    Some(sacl_aces(sd)?)
+                };
+                // PRESENT, DEFAULTED, AUTO_INHERIT_REQ, AUTO_INHERITED, PROTECTED.
+                Ok((control & 0x2a30, aces))
+            };
+            for (name, control, empty, mask) in [
+                ("absent", 0x8000u16, false, SACL),
+                ("null", 0x8010, false, SACL),
+                ("empty", 0x8010, true, SACL),
+                ("protected-empty", 0xa010, true, SACL | PROTECTED_SACL),
+            ] {
+                let outcome = (|| -> io::Result<()> {
+                    let mut sd = vec![0u8; 20];
+                    sd[0] = 1;
+                    sd[2..4].copy_from_slice(&control.to_le_bytes());
+                    if empty {
+                        sd[12..16].copy_from_slice(&20u32.to_le_bytes());
+                        sd.extend_from_slice(&[2, 0, 8, 0, 0, 0, 0, 0]);
+                    }
+
+                    let archive_state = |sd: &[u8]| -> io::Result<AclChunk> {
+                        let mut payload = vec![2u8];
+                        payload.extend_from_slice(sd);
+                        let chunk = AclChunk::new(pna::acl::WINDOWS_NT, payload)?;
+                        chunk.validate()?;
+                        let mut bytes = Vec::new();
+                        {
+                            let mut archive = Archive::write_header(&mut bytes)?;
+                            let mut builder = FileEntryBuilder::new("state.txt".into())?;
+                            builder.add_extra_chunk(chunk.clone().into_raw_chunk());
+                            archive.add_entry(builder.build()?)?;
+                            archive.finalize()?;
+                        }
+                        let mut archive = Archive::read_header(&bytes[..])?;
+                        let entry = archive.entries().skip_solid().next().unwrap()?;
+                        let decoded = entry.acl_chunk()?.expect("recorded SACL state");
+                        assert_eq!(decoded, chunk);
+                        Ok(decoded)
+                    };
+                    archive_state(&sd)?;
+                    let requested = sacl_state(&sd)?;
+                    eprintln!("{name}: SACL state archive fixture passed");
+
+                    let source = folder.join(format!("state-{name}-source.tmp"));
+                    let dest = folder.join(format!("state-{name}-dest.tmp"));
+                    std::fs::write(&source, b"ACL")?;
+                    std::fs::write(&dest, b"ACL")?;
+                    let source_read = open_read_acl(&source, true, true)?;
+                    let source_write = open_write_acl(&source, true, true)?;
+                    let dest_read = open_read_acl(&dest, true, true)?;
+                    let dest_write = open_write_acl(&dest, true, true)?;
+                    // SAFETY: all handles and the native audit descriptor are live.
+                    for h in [&source_write, &dest_write] {
+                        if unsafe {
+                            SetKernelObjectSecurity(h.raw().0, SACL, descriptor.0.cast_const())
+                        } == 0
+                        {
+                            return Err(at("seed audit ACL", io::Error::last_os_error()));
+                        }
+                    }
+                    let prior = sacl_state(&query(source_read.raw().0, SACL)?)?;
+                    assert!(prior.1.as_ref().is_some_and(|aces| !aces.is_empty()));
+
+                    let set_state = |h: *mut c_void, info: u32, sd: &[u8]| -> io::Result<()> {
+                        let mut aligned = vec![0u32; sd.len().div_ceil(4)];
+                        // SAFETY: storage is aligned and large enough.
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                sd.as_ptr(),
+                                aligned.as_mut_ptr().cast::<u8>(),
+                                sd.len(),
+                            );
+                        }
+                        // SAFETY: h and the aligned descriptor remain live.
+                        if unsafe { SetKernelObjectSecurity(h, info, aligned.as_ptr().cast()) } == 0
+                        {
+                            return Err(io::Error::last_os_error());
+                        }
+                        Ok(())
+                    };
+                    set_state(source_write.raw().0, mask, &sd)
+                        .map_err(|e| at("apply SACL state", e))?;
+                    let observed = query(source_read.raw().0, SACL)?;
+                    let state = sacl_state(&observed)?;
+                    eprintln!("{name}: SACL requested={requested:?}, observed={state:?}");
+                    let decoded = archive_state(&observed)?;
+                    let replay_mask = if state.0 & SE_SACL_PROTECTED != 0 {
+                        SACL | PROTECTED_SACL
+                    } else {
+                        SACL
+                    };
+                    set_state(dest_write.raw().0, replay_mask, &decoded.payload()[1..])
+                        .map_err(|e| at("replay observed SACL state", e))?;
+                    let restored = sacl_state(&query(dest_read.raw().0, SACL)?)?;
+                    eprintln!("{name}: SACL observed-state restore exact={}", restored == state);
+                    Ok(())
+                })();
+                eprintln!("{name}: SACL persistent state probe: {outcome:?}");
+            }
 
             let captured = capture(&source, true)?.expect("captured source ACL");
             let original = AclChunk::from_bytes(captured.data())?;
