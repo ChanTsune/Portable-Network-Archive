@@ -808,6 +808,100 @@ mod tests {
             projection.validate()?;
             eprintln!("backup projection probe: ownerless native validation passed");
 
+            // The generic GR mask in the previous TL SDDL fixture was
+            // rejected. Test the documented binary structure separately
+            // from the SDDL parser and filesystem installation.
+            let trust_roundtrip = |sd: &[u8]| -> io::Result<()> {
+                let expected = sacl_aces(sd)?;
+                if !expected.iter().any(|ace| ace[0] == 0x14) {
+                    return Err(io::Error::other("no process trust label ACE"));
+                }
+                let mut payload = vec![2u8];
+                payload.extend_from_slice(sd);
+                let original = AclChunk::new(pna::acl::WINDOWS_NT, payload)?;
+                original.validate()?;
+                let mut bytes = Vec::new();
+                {
+                    let mut archive = Archive::write_header(&mut bytes)?;
+                    let mut builder = FileEntryBuilder::new("trust.txt".into())?;
+                    builder.add_extra_chunk(original.clone().into_raw_chunk());
+                    archive.add_entry(builder.build()?)?;
+                    archive.finalize()?;
+                }
+                let mut archive = Archive::read_header(&bytes[..])?;
+                let entry = archive.entries().skip_solid().next().unwrap()?;
+                let decoded = entry.acl_chunk()?.expect("trust ACE in archive");
+                assert_eq!(decoded, original);
+                assert_eq!(sacl_aces(&decoded.payload()[1..])?, expected);
+                Ok(())
+            };
+            // Synthetic native-layout fixture: SD, ACL, ACE header, mask,
+            // then a SID with authority 19 and two subauthorities.
+            let mut trust = vec![0u8; 20];
+            trust[0] = 1;
+            trust[2..4].copy_from_slice(&0x8010u16.to_le_bytes());
+            trust[12..16].copy_from_slice(&20u32.to_le_bytes());
+            trust.extend_from_slice(&[2, 0, 32, 0, 1, 0, 0, 0]);
+            trust.extend_from_slice(&[0x14, 0, 24, 0]);
+            trust.extend_from_slice(&0x0012_0089u32.to_le_bytes());
+            trust.extend_from_slice(&[1, 2, 0, 0, 0, 0, 0, 19]);
+            trust.extend_from_slice(&512u32.to_le_bytes());
+            trust.extend_from_slice(&4096u32.to_le_bytes());
+            let mut aligned = vec![0u32; trust.len().div_ceil(4)];
+            // SAFETY: aligned has sufficient storage for trust.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    trust.as_ptr(),
+                    aligned.as_mut_ptr().cast::<u8>(),
+                    trust.len(),
+                );
+            }
+            let base = aligned.as_ptr().cast::<c_void>();
+            // SAFETY: the descriptor is aligned and live.
+            let validity = unsafe {
+                (
+                    IsValidSecurityDescriptor(base) != 0,
+                    RtlValidRelativeSecurityDescriptor(base, trust.len() as u32, SACL) != 0,
+                )
+            };
+            let result = trust_roundtrip(&trust);
+            eprintln!("trust binary fixture: native validity={validity:?}, PNA={result:?}");
+
+            // MSIX can contain real TL ACEs. Inspect existing package
+            // directories read-only; do not change their permissions, take
+            // ownership, or attempt to restore onto any system object.
+            let installed = (|| -> io::Result<usize> {
+                let root = std::env::var_os("ProgramFiles")
+                    .ok_or_else(|| io::Error::other("ProgramFiles unavailable"))?;
+                let root = std::path::PathBuf::from(root).join("WindowsApps");
+                let mut found = 0;
+                let mut examined = 0;
+                let mut failures = 0;
+                for entry in std::fs::read_dir(root)?.take(64) {
+                    let entry = entry?;
+                    if !entry.file_type()?.is_dir() {
+                        continue;
+                    }
+                    examined += 1;
+                    let queried = open_read_acl(&entry.path(), false, true)
+                        .and_then(|h| query(h.raw().0, PROCESS_TRUST_LABEL));
+                    let Ok(sd) = queried else {
+                        failures += 1;
+                        continue;
+                    };
+                    let Ok(aces) = sacl_aces(&sd) else {
+                        continue;
+                    };
+                    if aces.iter().any(|ace| ace[0] == 0x14) {
+                        trust_roundtrip(&sd)?;
+                        found += 1;
+                    }
+                }
+                eprintln!("MSIX trust scan: examined={examined}, query failures={failures}");
+                Ok(found)
+            })();
+            eprintln!("MSIX native trust ACE archive roundtrips: {installed:?}");
+
             // Test the remaining categories independently. Archive the
             // native parser's descriptor before attempting filesystem
             // application, which may require a policy or a trusted process.
@@ -827,7 +921,7 @@ mod tests {
                     "process-trust",
                     PROCESS_TRUST_LABEL,
                     0x14,
-                    "S:(TL;;GR;;;S-1-19-512-4096)",
+                    "S:(TL;;0x00120089;;;S-1-19-512-4096)",
                 ),
             ] {
                 let outcome = (|| -> io::Result<()> {
@@ -858,7 +952,9 @@ mod tests {
                     }
                     let expected = sacl_aces(sd)?;
                     if !expected.iter().any(|ace| ace[0] == ace_type) {
-                        return Err(io::Error::other("native parser did not produce category ACE"));
+                        return Err(io::Error::other(
+                            "native parser did not produce category ACE",
+                        ));
                     }
                     let mut payload = vec![2u8];
                     payload.extend_from_slice(sd);
