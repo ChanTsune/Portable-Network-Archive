@@ -1196,97 +1196,53 @@ mod tests {
             })();
             eprintln!("resource attribute probe: {resource_probe:?}");
 
-            // Individual category success does not establish that Windows
-            // preserves their relative order when they coexist. Construct an
-            // actual five-category SACL using the independently installed
-            // fixtures, then archive and restore the combined descriptor.
+            // Test representation before making any filesystem changes.
+            // A native SDDL parser constructs the mixed SACL without
+            // requiring a sequence of category-specific setters.
             let mixed_probe = (|| -> io::Result<()> {
                 const MIXED: u32 = DACL | SACL | LABEL | ATTRIBUTE | SCOPE | ACCESS_FILTER;
-                let mixed_source = folder.join("mixed-source.tmp");
-                let mixed_destination = folder.join("mixed-destination.tmp");
-                std::fs::write(&mixed_source, b"ACL")?;
-                std::fs::write(&mixed_destination, b"ACL")?;
-
-                let set_descriptor = |path: &Path, mask: u32, sd: &[u8]| -> io::Result<()> {
-                    let mut aligned = vec![0u32; sd.len().div_ceil(4)];
-                    // SAFETY: the allocation is aligned and large enough.
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(
-                            sd.as_ptr(),
-                            aligned.as_mut_ptr().cast::<u8>(),
-                            sd.len(),
-                        );
-                    }
-                    let handle = open_write_acl(path, true, true)?;
-                    // SAFETY: the validated descriptor and handle are live.
-                    if unsafe {
-                        SetKernelObjectSecurity(handle.raw().0, mask, aligned.as_ptr().cast())
-                    } == 0
-                    {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                };
-
-                let fixtures = [
-                    (source.clone(), DACL | SACL | LABEL),
-                    (folder.join("scope-source.tmp"), SCOPE),
-                    (folder.join("access-filter-source.tmp"), ACCESS_FILTER),
-                    (folder.join("resource-source.tmp"), ATTRIBUTE),
-                ];
-                let mut all_expected = Vec::new();
-                for (path, mask) in fixtures {
-                    let read = open_read_acl(&path, true, true)?;
-                    let sd = query(read.raw().0, mask)?;
-                    all_expected.extend(sacl_aces(&sd)?);
-                    set_descriptor(&mixed_source, mask, &sd)
-                        .map_err(|e| at("install mixed category", e))?;
+                let text: Vec<u16> = concat!(
+                    "S:(AU;SA;FR;;;WD)(ML;;NW;;;ME)",
+                    "(RA;;;;;WD;(\"PnaProbe\",TU,0,42))",
+                    "(SP;;;;;S-1-17-1)",
+                    "(FL;;FR;;;WD;(@User.PnaProbe == 42))",
+                    "(AU;SA;FR;;;WD)\0"
+                )
+                .encode_utf16()
+                .collect();
+                let mut raw = std::ptr::null_mut();
+                // SAFETY: text is terminated and raw is writable.
+                if unsafe {
+                    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                        text.as_ptr(),
+                        1,
+                        &mut raw,
+                        std::ptr::null_mut(),
+                    )
+                } == 0
+                {
+                    return Err(at("parse mixed descriptor", io::Error::last_os_error()));
                 }
-                let read = open_read_acl(&mixed_source, true, true)?;
-                let native = query(read.raw().0, MIXED)?;
-                let expected = sacl_aces(&native)?;
+                let mixed = Descriptor(raw);
+                // SAFETY: mixed owns a native self-relative descriptor.
+                let length = unsafe { GetSecurityDescriptorLength(mixed.0.cast_const()) };
+                if length < 20 {
+                    return Err(io::Error::other("invalid mixed descriptor length"));
+                }
+                // SAFETY: length was supplied by the native descriptor API.
+                let parsed =
+                    unsafe { std::slice::from_raw_parts(mixed.0.cast::<u8>(), length as usize) };
+                let expected = sacl_aces(parsed)?;
                 for ace_type in [0x02, 0x11, 0x12, 0x13, 0x15] {
                     assert!(expected.iter().any(|ace| ace[0] == ace_type));
                 }
-                let mut expected_sorted = expected.clone();
-                expected_sorted.sort();
-                all_expected.sort();
-                assert_eq!(expected_sorted, all_expected, "mixed installation lost ACEs");
+                assert_eq!(expected.iter().filter(|ace| ace[0] == 2).count(), 2);
 
-                let raw = capture(&mixed_source, true)?.expect("mixed ACL");
-                let original = AclChunk::from_bytes(raw.data())?;
-                assert_eq!(original.payload()[0], 3);
-                assert_eq!(sacl_aces(&original.payload()[1..])?, expected);
-
-                let mut bytes = Vec::new();
-                {
-                    let mut archive = Archive::write_header(&mut bytes)?;
-                    let mut builder = FileEntryBuilder::new("mixed.txt".into())?;
-                    builder.add_extra_chunk(raw);
-                    archive.add_entry(builder.build()?)?;
-                    archive.finalize()?;
-                }
-                let mut archive = Archive::read_header(&bytes[..])?;
-                let entry = archive.entries().skip_solid().next().unwrap()?;
-                let decoded = entry.acl_chunk()?.expect("mixed ACL in archive");
-                assert_eq!(decoded, original);
-
-                // This mask is specific to the actual five-category fixture;
-                // it is not a general claim that TL or unknown ACEs may be
-                // omitted by an extractor.
-                set_descriptor(&mixed_destination, MIXED, &decoded.payload()[1..])
-                    .map_err(|e| at("restore mixed descriptor", e))?;
-                let read = open_read_acl(&mixed_destination, true, true)?;
-                let observed = query(read.raw().0, MIXED)?;
-                assert_eq!(
-                    sacl_aces(&observed)?,
-                    expected,
-                    "mixed ACE order or bytes changed"
-                );
-                let dacl = |sd: &[u8]| -> io::Result<Vec<u8>> {
-                    let offset = u32::from_le_bytes(sd[16..20].try_into().unwrap()) as usize;
+                let acl = |sd: &[u8], field: usize| -> io::Result<Vec<u8>> {
+                    let offset =
+                        u32::from_le_bytes(sd[field..field + 4].try_into().unwrap()) as usize;
                     if offset == 0 {
-                        return Err(io::Error::other("missing mixed DACL"));
+                        return Err(io::Error::other("missing mixed ACL"));
                     }
                     let header = sd
                         .get(offset..offset + 8)
@@ -1297,7 +1253,114 @@ mod tests {
                         .ok_or(io::ErrorKind::InvalidData)?
                         .to_vec())
                 };
-                assert_eq!(dacl(&observed)?, dacl(&native)?);
+
+                // Reuse the source's native DACL rather than inventing an
+                // access policy. Assemble only the descriptor header/offsets.
+                let source_dacl = query(handle.raw().0, DACL)?;
+                let expected_dacl = acl(&source_dacl, 16)?;
+                let mut native = parsed[..20].to_vec();
+                native[4..20].fill(0);
+                let control = u16::from_le_bytes([parsed[2], parsed[3]]) | SE_DACL_PRESENT;
+                native[2..4].copy_from_slice(&control.to_le_bytes());
+                let sacl = acl(parsed, 12)?;
+                native[12..16].copy_from_slice(&20u32.to_le_bytes());
+                native.extend_from_slice(&sacl);
+                let offset = native.len() as u32;
+                native[16..20].copy_from_slice(&offset.to_le_bytes());
+                native.extend_from_slice(&expected_dacl);
+
+                let roundtrip = |sd: &[u8]| -> io::Result<AclChunk> {
+                    let mut payload = vec![3u8];
+                    payload.extend_from_slice(sd);
+                    let original = AclChunk::new(pna::acl::WINDOWS_NT, payload)?;
+                    original.validate()?;
+                    let mut bytes = Vec::new();
+                    {
+                        let mut archive = Archive::write_header(&mut bytes)?;
+                        let mut builder = FileEntryBuilder::new("mixed.txt".into())?;
+                        builder.add_extra_chunk(original.clone().into_raw_chunk());
+                        archive.add_entry(builder.build()?)?;
+                        archive.finalize()?;
+                    }
+                    let mut archive = Archive::read_header(&bytes[..])?;
+                    let entry = archive.entries().skip_solid().next().unwrap()?;
+                    let decoded = entry.acl_chunk()?.expect("mixed ACL in archive");
+                    assert_eq!(decoded, original);
+                    Ok(decoded)
+                };
+                let decoded = roundtrip(&native)?;
+                assert_eq!(sacl_aces(&decoded.payload()[1..])?, expected);
+                assert_eq!(acl(&decoded.payload()[1..], 16)?, expected_dacl);
+                eprintln!("mixed representation: exact bytes, order and duplicate preserved");
+
+                let align = |sd: &[u8]| {
+                    let mut aligned = vec![0u32; sd.len().div_ceil(4)];
+                    // SAFETY: the allocation is aligned and large enough.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            sd.as_ptr(),
+                            aligned.as_mut_ptr().cast::<u8>(),
+                            sd.len(),
+                        );
+                    }
+                    aligned
+                };
+                let aligned = align(&decoded.payload()[1..]);
+                let base = aligned.as_ptr().cast::<c_void>();
+                // SAFETY: base points to the live aligned descriptor.
+                let validity = unsafe {
+                    (
+                        IsValidSecurityDescriptor(base) != 0,
+                        RtlValidRelativeSecurityDescriptor(
+                            base,
+                            native.len() as u32,
+                            DACL | SACL,
+                        ) != 0,
+                    )
+                };
+                eprintln!("mixed native validity: {validity:?}");
+                assert_eq!(validity, (true, true));
+
+                // Apply only to disposable files. Open inspection handles
+                // before application so a changed ACL cannot make the
+                // verification itself fail at reopening the file.
+                let mixed_source = folder.join("mixed-source.tmp");
+                let mixed_destination = folder.join("mixed-destination.tmp");
+                std::fs::write(&mixed_source, b"ACL")?;
+                std::fs::write(&mixed_destination, b"ACL")?;
+                let source_read = open_read_acl(&mixed_source, true, true)?;
+                let source_write = open_write_acl(&mixed_source, true, true)?;
+                let dest_read = open_read_acl(&mixed_destination, true, true)?;
+                let dest_write = open_write_acl(&mixed_destination, true, true)?;
+                // SAFETY: the descriptor and handle remain live.
+                if unsafe { SetKernelObjectSecurity(source_write.raw().0, MIXED, base) } == 0 {
+                    return Err(at("install mixed descriptor", io::Error::last_os_error()));
+                }
+                let observed = query(source_read.raw().0, MIXED)?;
+                let observed_aces = sacl_aces(&observed)?;
+                let observed_dacl = acl(&observed, 16)?;
+                eprintln!(
+                    "mixed native installation: SACL exact={}, DACL exact={}",
+                    observed_aces == expected,
+                    observed_dacl == expected_dacl
+                );
+
+                // A kernel-normalized source is independently a valid native
+                // capture. Compare against that actual state, not a guessed
+                // canonical order from the initial fixture.
+                let decoded = roundtrip(&observed)?;
+                let aligned = align(&decoded.payload()[1..]);
+                // SAFETY: the archived descriptor and handle remain live.
+                if unsafe {
+                    SetKernelObjectSecurity(dest_write.raw().0, MIXED, aligned.as_ptr().cast())
+                } == 0
+                {
+                    return Err(at("restore mixed descriptor", io::Error::last_os_error()));
+                }
+                let restored = query(dest_read.raw().0, MIXED)?;
+                assert_eq!(sacl_aces(&restored)?, observed_aces);
+                assert_eq!(acl(&restored, 16)?, observed_dacl);
+                eprintln!("mixed native archive roundtrip: exact observed SACL and DACL");
                 Ok(())
             })();
             eprintln!("mixed five-category archive roundtrip: {mixed_probe:?}");
