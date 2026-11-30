@@ -1513,7 +1513,10 @@ mod tests {
                     )
                 } == 0
                 {
-                    return Err(at("parse inheritable audit ACL", io::Error::last_os_error()));
+                    return Err(at(
+                        "parse inheritable audit ACL",
+                        io::Error::last_os_error(),
+                    ));
                 }
                 let parent_acl = Descriptor(raw);
                 let parent_handle = open_write_acl(&parent, true, true)?;
@@ -1528,6 +1531,38 @@ mod tests {
                 {
                     return Err(at("set parent audit ACL", io::Error::last_os_error()));
                 }
+                let parent_read = open_read_acl(&parent, true, true)?;
+                let parent_state = sacl_state(&query(parent_read.raw().0, SACL)?)?;
+                eprintln!("inheritance parent observed: {parent_state:?}");
+                // Use the native file-object setter as a separate propagation
+                // experiment; the kernel setter alone did not yield an inherited ACE.
+                let parent_sd = query(parent_read.raw().0, SACL)?;
+                let offset = u32::from_le_bytes(parent_sd[12..16].try_into().unwrap()) as usize;
+                if offset == 0 {
+                    return Err(io::Error::other("parent SACL missing after installation"));
+                }
+                let mut aligned_parent = vec![0u32; parent_sd.len().div_ceil(4)];
+                // SAFETY: destination allocation is aligned and large enough.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        parent_sd.as_ptr(),
+                        aligned_parent.as_mut_ptr().cast::<u8>(),
+                        parent_sd.len(),
+                    );
+                }
+                // SAFETY: the queried ACL offset points into the live descriptor.
+                let status = unsafe {
+                    SetSecurityInfo(
+                        parent_handle.raw(),
+                        SE_FILE_OBJECT,
+                        OBJECT_SECURITY_INFORMATION(SACL),
+                        None,
+                        None,
+                        None,
+                        Some(aligned_parent.as_ptr().cast::<u8>().add(offset).cast()),
+                    )
+                };
+                eprintln!("inheritance file-object setter status={}", status.0);
                 let source = parent.join("child.tmp");
                 std::fs::write(&source, b"ACL")?;
                 let read = open_read_acl(&source, true, true)?;
@@ -1538,6 +1573,7 @@ mod tests {
                     .as_ref()
                     .is_some_and(|aces| aces.iter().any(|ace| ace[1] & 0x10 != 0))
                 {
+                    eprintln!("inheritance child observed: {state:?}");
                     return Err(io::Error::other("no inherited ACE on native child"));
                 }
                 let combined = query(read.raw().0, DACL | COMPLETE_SACL)?;
