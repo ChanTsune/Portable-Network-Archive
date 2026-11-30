@@ -46,3 +46,30 @@ Executed JS enumeration of access states unrecorded/3/5 and default states unrec
 ## 2026-11-30 backup projection probe
 
 Commit 2d15acf08550447bf9f271ef5f1db4457d4c0ef2 adds a native comparison of BACKUP|OWNER|GROUP|DACL|SACL|LABEL versus DACL|SACL|LABEL on the same file/handle. It reports owner/group offsets, both control words, DACL byte equality and SACL ACE sequence equality independently of the later full-mask setter failure. W1/W4 remain awaiting native evidence; no claim of successful projection yet. A DACL byte mismatch requires distinguishing padding/header differences from ACE differences before rejecting the representation. The earlier audit-only result does not establish category clearing or other category applicability.
+
+## 2026-11-30 native projection result
+
+Run 46366054424, x64 job 141671907099: full owner/group offsets 20/36, full and projected CONTROL both 0x8014, DACL bytes equal, SACL ACE sequence equal. ARM64 job 141671906887 observations:
+
+```text
+2026-11-30T07:20:10.5301709Z backup projection: owner_group=[20, 0, 0, 0, 36, 0, 0, 0], full_control=0x8014, only_control=0x8014, dacl_equal=true, sacl_equal=true
+2026-11-30T07:20:10.5302230Z backup projection result: Ok(())
+2026-11-30T07:20:10.5302503Z partial SACL probe: audit changed, label preserved
+2026-11-30T07:20:10.5311351Z backup projection probe: ownerless native validation passed
+2026-11-30T07:20:10.5321023Z SACL setter probe: kernel=false, mask=0x000001fc, status=5, same_sacl=Ok(false)
+2026-11-30T07:20:10.5321501Z SACL setter probe: kernel=true, mask=0x000001fc, status=5, same_sacl=Ok(false)
+2026-11-30T07:20:10.5321972Z SACL setter probe: kernel=false, mask=0x0000001c, status=5, same_sacl=Ok(false)
+2026-11-30T07:20:10.5322445Z SACL setter probe: kernel=true, mask=0x0000001c, status=0, same_sacl=Ok(true)
+2026-11-30T07:20:10.5322918Z SACL setter probe: kernel=false, mask=0x00000018, status=5, same_sacl=Ok(false)
+2026-11-30T07:20:10.5323388Z SACL setter probe: kernel=true, mask=0x00000018, status=0, same_sacl=Ok(true)
+2026-11-30T07:20:10.5323856Z SACL setter probe: kernel=false, mask=0x0000003c, status=5, same_sacl=Ok(false)
+2026-11-30T07:20:10.5324322Z SACL setter probe: kernel=true, mask=0x0000003c, status=0, same_sacl=Ok(true)
+2026-11-30T07:20:10.5324783Z SACL setter probe: kernel=false, mask=0x0000005c, status=5, same_sacl=Ok(false)
+2026-11-30T07:20:10.5325256Z SACL setter probe: kernel=true, mask=0x0000005c, status=0, same_sacl=Ok(true)
+2026-11-30T07:20:10.5325722Z SACL setter probe: kernel=false, mask=0x0000009c, status=5, same_sacl=Ok(false)
+2026-11-30T07:20:10.5326197Z SACL setter probe: kernel=true, mask=0x0000009c, status=5, same_sacl=Ok(false)
+2026-11-30T07:20:10.5326672Z SACL setter probe: kernel=false, mask=0x0000011c, status=5, same_sacl=Ok(false)
+2026-11-30T07:20:10.5327142Z SACL setter probe: kernel=true, mask=0x0000011c, status=0, same_sacl=Ok(true)
+```
+
+W1: resolved for this native audit/label fixture, not all possible descriptors. W4: persistent inherited/protected and absent/NULL cases remain separate. W5: x64 kernel setter mask 0x18 succeeds with equal SACL, whereas 0x9c and 0x1fc return access denied. This isolates the 0x80 category request as a sufficient failure trigger in this fixture; it does not establish that an actual trust ACE is unsupported. Do not require requesting categories absent from the recorded ACEs. Full-mask failure is not a counterexample to native wire representation. Actual category fixtures remain pending.
