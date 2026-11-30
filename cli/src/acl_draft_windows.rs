@@ -797,11 +797,8 @@ mod tests {
             // SAFETY: base points to the live aligned descriptor.
             let valid = unsafe {
                 IsValidSecurityDescriptor(base) != 0
-                    && RtlValidRelativeSecurityDescriptor(
-                        base,
-                        projected.len() as u32,
-                        DACL | SACL,
-                    ) != 0
+                    && RtlValidRelativeSecurityDescriptor(base, projected.len() as u32, DACL | SACL)
+                        != 0
             };
             assert!(valid, "projected backup descriptor is not native-valid");
             assert_eq!(sacl_aces(&projected)?, expected);
@@ -810,6 +807,138 @@ mod tests {
             let projection = AclChunk::new(pna::acl::WINDOWS_NT, payload)?;
             projection.validate()?;
             eprintln!("backup projection probe: ownerless native validation passed");
+
+            // Test the remaining categories independently. Archive the
+            // native parser's descriptor before attempting filesystem
+            // application, which may require a policy or a trusted process.
+            #[link(name = "advapi32")]
+            unsafe extern "system" {
+                fn GetSecurityDescriptorLength(descriptor: *const c_void) -> u32;
+            }
+            for (name, mask, ace_type, sddl) in [
+                ("scope", SCOPE, 0x13, "S:(SP;;;;;S-1-17-1)"),
+                (
+                    "access-filter",
+                    ACCESS_FILTER,
+                    0x15,
+                    "S:(FL;;FR;;;WD;(@User.PnaProbe == 42))",
+                ),
+                (
+                    "process-trust",
+                    PROCESS_TRUST_LABEL,
+                    0x14,
+                    "S:(TL;;GR;;;S-1-19-512-4096)",
+                ),
+            ] {
+                let outcome = (|| -> io::Result<()> {
+                    let text: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
+                    let mut raw = std::ptr::null_mut();
+                    // SAFETY: text is terminated and raw is writable.
+                    if unsafe {
+                        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                            text.as_ptr(),
+                            1,
+                            &mut raw,
+                            std::ptr::null_mut(),
+                        )
+                    } == 0
+                    {
+                        return Err(at("parse category fixture", io::Error::last_os_error()));
+                    }
+                    let descriptor = Descriptor(raw);
+                    // SAFETY: the native parser returned a live descriptor.
+                    let length = unsafe { GetSecurityDescriptorLength(raw.cast_const()) } as usize;
+                    if length < 20 {
+                        return Err(io::Error::other("invalid native descriptor length"));
+                    }
+                    // SAFETY: the native API supplies the allocated descriptor length.
+                    let sd = unsafe { std::slice::from_raw_parts(raw.cast::<u8>(), length) };
+                    assert_eq!(&sd[4..12], &[0; 8]);
+                    let expected = sacl_aces(sd)?;
+                    assert!(expected.iter().any(|ace| ace[0] == ace_type));
+                    let mut payload = vec![2u8];
+                    payload.extend_from_slice(sd);
+                    let original = AclChunk::new(pna::acl::WINDOWS_NT, payload)?;
+                    original.validate()?;
+
+                    let archive_roundtrip = |chunk: &AclChunk| -> io::Result<AclChunk> {
+                        let mut bytes = Vec::new();
+                        {
+                            let mut archive = Archive::write_header(&mut bytes)?;
+                            let mut builder = FileEntryBuilder::new("category.txt".into())?;
+                            builder.add_extra_chunk(chunk.clone().into_raw_chunk());
+                            archive.add_entry(builder.build()?)?;
+                            archive.finalize()?;
+                        }
+                        let mut archive = Archive::read_header(&bytes[..])?;
+                        let entry = archive.entries().skip_solid().next().unwrap()?;
+                        let decoded = entry.acl_chunk()?.expect("category ACL in archive");
+                        assert_eq!(&decoded, chunk);
+                        Ok(decoded)
+                    };
+                    archive_roundtrip(&original)?;
+                    eprintln!("{name}: native parser and PNA fixture roundtrip passed");
+
+                    let source = folder.join(format!("{name}-source.tmp"));
+                    let destination = folder.join(format!("{name}-destination.tmp"));
+                    std::fs::write(&source, b"ACL")?;
+                    std::fs::write(&destination, b"ACL")?;
+                    let source_handle = open_write_acl(&source, true, true)?;
+                    // SAFETY: descriptor is a live native descriptor. The
+                    // operation is restricted to this disposable test file.
+                    if unsafe {
+                        SetKernelObjectSecurity(
+                            source_handle.raw().0,
+                            mask,
+                            descriptor.0.cast_const(),
+                        )
+                    } == 0
+                    {
+                        return Err(at("install category ACE", io::Error::last_os_error()));
+                    }
+                    let read = open_read_acl(&source, true, true)?;
+                    let native_aces = sacl_aces(&query(read.raw().0, mask)?)?;
+                    assert_eq!(native_aces, expected, "{name}: installed ACE changed");
+                    let backup_aces = sacl_aces(&query_raw(read.raw().0, BACKUP)?)?;
+                    for ace in &native_aces {
+                        assert!(backup_aces.contains(ace), "{name}: backup lost ACE");
+                    }
+                    let captured = capture(&source, true)?.expect("captured category ACL");
+                    let chunk = AclChunk::from_bytes(captured.data())?;
+                    assert_eq!(chunk.payload()[0], 3);
+                    let decoded = archive_roundtrip(&chunk)?;
+                    let sd = &decoded.payload()[1..];
+                    let archived_aces = sacl_aces(sd)?;
+                    for ace in &native_aces {
+                        assert!(archived_aces.contains(ace), "{name}: archive lost ACE");
+                    }
+                    let mut aligned = vec![0u32; sd.len().div_ceil(4)];
+                    // SAFETY: aligned has enough storage for the descriptor.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            sd.as_ptr(),
+                            aligned.as_mut_ptr().cast::<u8>(),
+                            sd.len(),
+                        );
+                    }
+                    let destination_handle = open_write_acl(&destination, true, true)?;
+                    // SAFETY: the archived descriptor is aligned and live.
+                    if unsafe {
+                        SetKernelObjectSecurity(
+                            destination_handle.raw().0,
+                            mask,
+                            aligned.as_ptr().cast(),
+                        )
+                    } == 0
+                    {
+                        return Err(at("restore category ACE", io::Error::last_os_error()));
+                    }
+                    let read = open_read_acl(&destination, true, true)?;
+                    assert_eq!(sacl_aces(&query(read.raw().0, mask)?)?, native_aces);
+                    Ok(())
+                })();
+                eprintln!("{name}: native category roundtrip: {outcome:?}");
+            }
 
             // A resource-attribute ACE has actual opaque claim data. Observe
             // fixture creation, backup retrieval, PNA roundtrip and application
