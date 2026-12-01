@@ -1,0 +1,40 @@
+name: ACL draft Windows native verification
+permissions:
+  contents: read
+on:
+  workflow_dispatch:
+  push:
+    branches: [experiment/acl-draft-roundtrip]
+    paths:
+      - "cli/src/acl_draft_windows.rs"
+      - "lib/**"
+      - "pna/**"
+      - "Cargo.lock"
+      - ".github/workflows/acl-draft-windows.yml"
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - name: Install Rustup
+        if: matrix.os == 'windows-11-arm'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://win.rustup.rs/aarch64" -OutFile "$env:TEMP\rustup-init.exe"
+          & "$env:TEMP\rustup-init.exe" --default-toolchain none --profile=minimal -y
+          "$env:USERPROFILE\.cargo\bin" | Out-File -Append -Encoding ascii $env:GITHUB_PATH
+          "CARGO_HOME=$env:USERPROFILE\.cargo" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          channel: stable
+      - name: Verify native ACL
+        run: cargo test --locked --release --manifest-path cli/Cargo.toml --no-default-features --features acl,memmap,zlib-ng --lib acl_draft_windows::tests -- --test-threads=1 --nocapture
+        env:
+          RUST_BACKTRACE: 1
