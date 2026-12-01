@@ -19,7 +19,7 @@ pub enum DateTimeError {
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
 pub enum DateTime {
     Naive(JiffDateTime),
-    Zoned(jiff::Zoned),
+    Zoned(jiff::ZonedDateTime),
     Date(JiffDate),
     Epoch(i64, u32), // Unix epoch timestamp in seconds and subsec nanos
 }
@@ -74,8 +74,8 @@ fn system_zone() -> jiff::tz::TimeZone {
 #[inline]
 fn resolve_civil(dt: JiffDateTime, zone: jiff::tz::TimeZone) -> (i64, u32) {
     let timestamp = dt
-        .to_zoned(zone)
-        .or_else(|_| dt.to_zoned(jiff::tz::TimeZone::UTC))
+        .to_zoned_datetime(zone)
+        .or_else(|_| dt.to_zoned_datetime(jiff::tz::TimeZone::UTC))
         .map(|zoned| zoned.timestamp())
         .unwrap_or_else(|_| {
             if dt.year() >= 0 {
@@ -155,7 +155,7 @@ fn has_timezone_marker(s: &str) -> bool {
 }
 
 #[inline]
-fn parse_zoned(s: &str) -> Result<jiff::Zoned, DateTimeError> {
+fn parse_zoned(s: &str) -> Result<jiff::ZonedDateTime, DateTimeError> {
     parse_datetime::parse_datetime(s)?
         .into_zoned()
         .ok_or_else(|| DateTimeError::OutOfRange(s.to_owned()))
@@ -399,7 +399,9 @@ mod tests {
         // Independent check: fails on non-UTC machines if resolution
         // silently falls back to UTC.
         let midnight = JiffDate::new(2024, 4, 1).unwrap().at(0, 0, 0, 0);
-        let expected = midnight.to_zoned(jiff::tz::TimeZone::system()).unwrap();
+        let expected = midnight
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .unwrap();
         let ts = expected.timestamp();
         let want = epoch_to_system_time(ts.as_second(), ts.subsec_nanosecond() as u32).unwrap();
         assert_eq!(DateTime::Naive(midnight).to_system_time(), want);

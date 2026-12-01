@@ -19,7 +19,7 @@ use clap::{
         styling::{AnsiColor, Color as Colour, Style},
     },
 };
-use jiff::{Timestamp, Zoned, tz::TimeZone};
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use pna::{
     ChunkType, Compression, DataKind, Encryption, EntryContent, ExtendedAttribute, NormalEntry,
     RawChunk, ReadEntry, ReadOptions, SolidHeader, prelude::*,
@@ -1113,7 +1113,7 @@ fn datetime(format: TimeFormat, tz: &TimeZone, time: SystemTime) -> String {
 const UNREPRESENTABLE_TIME_PLACEHOLDER: &str = "-- -- ----";
 
 #[inline]
-fn system_time_to_local_opt(tz: &TimeZone, time: SystemTime) -> Option<Zoned> {
+fn system_time_to_local_opt(tz: &TimeZone, time: SystemTime) -> Option<ZonedDateTime> {
     let (sec, nsec) = system_time_to_unix_timestamp(time)?;
     unix_timestamp_to_local_opt(tz, sec, nsec)
 }
@@ -1135,10 +1135,10 @@ fn system_time_to_unix_timestamp(time: SystemTime) -> Option<(i64, u32)> {
 }
 
 #[inline]
-fn unix_timestamp_to_local_opt(tz: &TimeZone, sec: i64, nsec: u32) -> Option<Zoned> {
+fn unix_timestamp_to_local_opt(tz: &TimeZone, sec: i64, nsec: u32) -> Option<ZonedDateTime> {
     Timestamp::new(sec, nsec as i32)
         .ok()
-        .map(|ts| ts.to_zoned(tz.clone()))
+        .map(|ts| ts.to_zoned_datetime(tz.clone()))
 }
 
 #[inline]
