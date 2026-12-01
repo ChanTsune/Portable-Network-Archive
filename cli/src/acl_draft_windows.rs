@@ -266,6 +266,128 @@ mod tests {
     }
 
     #[test]
+    fn native_ownerless_descriptor_defaulted_flags() {
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn IsValidSecurityDescriptor(descriptor: *const c_void) -> i32;
+            fn GetSecurityDescriptorControl(
+                descriptor: *const c_void,
+                control: *mut u16,
+                revision: *mut u32,
+            ) -> i32;
+            fn GetSecurityDescriptorOwner(
+                descriptor: *const c_void,
+                sid: *mut *mut c_void,
+                defaulted: *mut i32,
+            ) -> i32;
+            fn GetSecurityDescriptorGroup(
+                descriptor: *const c_void,
+                sid: *mut *mut c_void,
+                defaulted: *mut i32,
+            ) -> i32;
+        }
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            fn RtlValidRelativeSecurityDescriptor(
+                descriptor: *const c_void,
+                length: u32,
+                information: u32,
+            ) -> u8;
+        }
+
+        // A concrete DACL, followed by two independent owner/group facets.
+        // The SID bytes represent S-1-5-18 and S-1-5-32-545, respectively.
+        // No descriptor is applied to a file or other securable object.
+        let owner = [1u8, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+        let group = [1u8, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 33, 2, 0, 0];
+        let validate = |sd: &[u8], info: u32| {
+            let mut aligned = vec![0u32; sd.len().div_ceil(4)];
+            // SAFETY: the allocated destination is aligned and large enough.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    sd.as_ptr(),
+                    aligned.as_mut_ptr().cast::<u8>(),
+                    sd.len(),
+                );
+            }
+            let base = aligned.as_ptr().cast::<c_void>();
+            let mut control = 0u16;
+            let mut revision = 0u32;
+            // SAFETY: base points to a complete, aligned descriptor;
+            // output pointers are live for the duration of the call.
+            let (win32, nt, parsed) = unsafe {
+                (
+                    IsValidSecurityDescriptor(base) != 0,
+                    RtlValidRelativeSecurityDescriptor(base, sd.len() as u32, info) != 0,
+                    GetSecurityDescriptorControl(base, &mut control, &mut revision) != 0,
+                )
+            };
+            let expected = u16::from_le_bytes([sd[2], sd[3]]);
+            eprintln!(
+                "owner/group defaulted: control={expected:#06x}, info={info:#x}, \
+                 native validity=({win32}, {nt}), parsed={parsed}, readback={control:#06x}"
+            );
+            assert!(win32 && nt && parsed);
+            assert_eq!(control, expected);
+            assert_eq!(revision, 1);
+            if info & 3 == 3 {
+                for (flag, expected_sid, getter) in [
+                    (
+                        1u16,
+                        owner.as_slice(),
+                        GetSecurityDescriptorOwner
+                            as unsafe extern "system" fn(
+                                *const c_void,
+                                *mut *mut c_void,
+                                *mut i32,
+                            ) -> i32,
+                    ),
+                    (2u16, group.as_slice(), GetSecurityDescriptorGroup),
+                ] {
+                    let mut sid = std::ptr::null_mut();
+                    let mut defaulted = -1;
+                    // SAFETY: base and output pointers are live.
+                    assert_ne!(unsafe { getter(base, &mut sid, &mut defaulted) }, 0);
+                    assert!(!sid.is_null());
+                    assert_eq!(defaulted != 0, expected & flag != 0);
+                    // SAFETY: the validated descriptor contains the SID bytes
+                    // constructed below at the corresponding offset.
+                    assert_eq!(
+                        unsafe {
+                            std::slice::from_raw_parts(sid.cast::<u8>(), expected_sid.len())
+                        },
+                        expected_sid
+                    );
+                }
+            }
+        };
+
+        for defaulted in 0..4u16 {
+            let mut projected = vec![0u8; 20];
+            projected[0] = 1;
+            let control = 0x8000 | SE_DACL_PRESENT | defaulted;
+            projected[2..4].copy_from_slice(&control.to_le_bytes());
+            projected[16..20].copy_from_slice(&20u32.to_le_bytes());
+            projected.extend_from_slice(&[2, 0, 8, 0, 0, 0, 0, 0]);
+            assert_eq!(&projected[4..12], &[0; 8]);
+
+            // Do not require owner/group information from an ACL projection.
+            validate(&projected, DACL);
+
+            // Recombine with separately recorded owner/group SID bytes.
+            let mut reconstructed = projected.clone();
+            let offset = reconstructed.len() as u32;
+            reconstructed[4..8].copy_from_slice(&offset.to_le_bytes());
+            reconstructed.extend_from_slice(&owner);
+            let offset = reconstructed.len() as u32;
+            reconstructed[8..12].copy_from_slice(&offset.to_le_bytes());
+            reconstructed.extend_from_slice(&group);
+            validate(&reconstructed, DACL | 3);
+            assert_eq!(&reconstructed[20..28], &projected[20..28]);
+        }
+    }
+
+    #[test]
     fn native_ownerless_descriptor_acl_state_matrix() {
         #[link(name = "advapi32")]
         unsafe extern "system" {
