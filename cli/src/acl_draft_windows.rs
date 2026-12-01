@@ -1656,9 +1656,12 @@ mod tests {
                     unsafe { std::slice::from_raw_parts(parsed.0.cast::<u8>(), length as usize) };
                 let state = sacl_state(sd)?;
                 assert_ne!(state.0 & 0x0800, 0);
-                assert!(state.1.as_ref().is_some_and(|aces| {
-                    aces.iter().any(|ace| ace[1] & 0x10 != 0)
-                }));
+                assert!(
+                    state
+                        .1
+                        .as_ref()
+                        .is_some_and(|aces| { aces.iter().any(|ace| ace[1] & 0x10 != 0) })
+                );
                 let decoded = archive_state(sd)?;
                 assert_eq!(sacl_state(&decoded.payload()[1..])?, state);
                 // SAFETY: parsed remains aligned and live.
@@ -1687,56 +1690,105 @@ mod tests {
             })();
             eprintln!("marked SACL probe: {marked_probe:?}");
 
-            // Observe native DACL state on a regular child without changing
-            // the parent DACL. Use its actual inherited ACEs as a separate
-            // oracle, not as evidence about SACL inheritance.
+            // Archive the actual DACL even if the runner's parent did not
+            // supply an inherited marker. Separately exercise a marked copy
+            // of that descriptor, retaining the existing access policy.
             let inherited_dacl = (|| -> io::Result<()> {
                 let path = folder.join("inherited-dacl.tmp");
-                let destination = folder.join("inherited-dacl-replay.tmp");
                 std::fs::write(&path, b"ACL")?;
-                std::fs::write(&destination, b"ACL")?;
                 let read = open_read_acl(&path, true, false)?;
                 let sd = query(read.raw().0, DACL)?;
-                let control = u16::from_le_bytes([sd[2], sd[3]]);
                 let offset = u32::from_le_bytes(sd[16..20].try_into().unwrap()) as usize;
-                let mut projected = sd.clone();
-                projected[12..16].copy_from_slice(&sd[16..20]);
-                let aces = sacl_aces(&projected)?;
+                let dacl_state = |sd: &[u8]| -> io::Result<(u16, Vec<Vec<u8>>)> {
+                    let control = u16::from_le_bytes([sd[2], sd[3]]);
+                    let mut projected = sd.to_vec();
+                    projected[12..16].copy_from_slice(&sd[16..20]);
+                    Ok((control, sacl_aces(&projected)?))
+                };
+                let (control, aces) = dacl_state(&sd)?;
                 let inherited = aces.iter().filter(|ace| ace[1] & 0x10 != 0).count();
-                eprintln!("native child DACL: control={control:#06x}, offset={offset}, inherited={inherited}");
-                if inherited == 0 {
-                    return Err(io::Error::other("no marked inherited DACL ACE on child"));
-                }
-                let mut payload = vec![1u8];
-                payload.extend_from_slice(&sd);
-                let original = AclChunk::new(pna::acl::WINDOWS_NT, payload)?;
-                original.validate()?;
-                let mut bytes = Vec::new();
-                {
-                    let mut archive = Archive::write_header(&mut bytes)?;
-                    let mut builder = FileEntryBuilder::new("inherited-dacl.txt".into())?;
-                    builder.add_extra_chunk(original.clone().into_raw_chunk());
-                    archive.add_entry(builder.build()?)?;
-                    archive.finalize()?;
-                }
-                let mut archive = Archive::read_header(&bytes[..])?;
-                let entry = archive.entries().skip_solid().next().unwrap()?;
-                let decoded = entry.acl_chunk()?.expect("inherited DACL in archive");
-                assert_eq!(decoded, original);
-                let read = open_read_acl(&destination, true, false)?;
-                restore(&destination, &decoded, true)?;
-                let after = query(read.raw().0, DACL)?;
-                let after_control = u16::from_le_bytes([after[2], after[3]]);
-                let mut projected = after.clone();
-                projected[12..16].copy_from_slice(&after[16..20]);
                 eprintln!(
-                    "inherited DACL replay: ACE exact={}, control exact={}",
-                    sacl_aces(&projected)? == aces,
-                    control == after_control
+                    "native child DACL: control={control:#06x}, offset={offset}, inherited={inherited}"
                 );
+                if aces.is_empty() {
+                    return Err(io::Error::other("empty source DACL"));
+                }
+
+                let mut marked = sd.clone();
+                let marked_control = control | 0x0400; // SE_DACL_AUTO_INHERITED
+                marked[2..4].copy_from_slice(&marked_control.to_le_bytes());
+                marked[offset + 8 + 1] |= 0x10; // INHERITED_ACE on the first ACE
+
+                for (name, input) in [("observed", &sd), ("marked", &marked)] {
+                    let expected = dacl_state(input)?;
+                    let mut payload = vec![1u8];
+                    payload.extend_from_slice(input);
+                    let original = AclChunk::new(pna::acl::WINDOWS_NT, payload)?;
+                    original.validate()?;
+                    let mut bytes = Vec::new();
+                    {
+                        let mut archive = Archive::write_header(&mut bytes)?;
+                        let mut builder = FileEntryBuilder::new("inherited-dacl.txt".into())?;
+                        builder.add_extra_chunk(original.clone().into_raw_chunk());
+                        archive.add_entry(builder.build()?)?;
+                        archive.finalize()?;
+                    }
+                    let mut archive = Archive::read_header(&bytes[..])?;
+                    let entry = archive.entries().skip_solid().next().unwrap()?;
+                    let decoded = entry.acl_chunk()?.expect("inherited DACL in archive");
+                    assert_eq!(decoded, original);
+                    assert_eq!(dacl_state(&decoded.payload()[1..])?, expected);
+
+                    let descriptor = &decoded.payload()[1..];
+                    let mut aligned = vec![0u32; descriptor.len().div_ceil(4)];
+                    // SAFETY: the destination is aligned and large enough.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            descriptor.as_ptr(),
+                            aligned.as_mut_ptr().cast::<u8>(),
+                            descriptor.len(),
+                        );
+                    }
+                    let base = aligned.as_ptr().cast::<c_void>();
+                    // SAFETY: base points to a live aligned descriptor.
+                    let valid = unsafe {
+                        (
+                            IsValidSecurityDescriptor(base) != 0,
+                            RtlValidRelativeSecurityDescriptor(base, descriptor.len() as u32, DACL)
+                                != 0,
+                        )
+                    };
+                    eprintln!("{name}: DACL archive exact, native validity={valid:?}");
+                    assert_eq!(valid, (true, true));
+
+                    let destination = folder.join(format!("dacl-{name}-replay.tmp"));
+                    std::fs::write(&destination, b"ACL")?;
+                    let read = open_read_acl(&destination, true, false)?;
+                    let write = open_write_acl(&destination, true, false)?;
+                    let mask = if expected.0 & SE_DACL_PROTECTED != 0 {
+                        DACL | PROTECTED_DACL
+                    } else {
+                        DACL
+                    };
+                    // SAFETY: the target handle and descriptor remain live.
+                    if unsafe { SetKernelObjectSecurity(write.raw().0, mask, base) } == 0 {
+                        eprintln!(
+                            "{name}: DACL replay failed: {:?}",
+                            io::Error::last_os_error()
+                        );
+                        continue;
+                    }
+                    let after = dacl_state(&query(read.raw().0, DACL)?)?;
+                    eprintln!(
+                        "{name}: DACL replay ACE exact={}, control {:#06x}->{:#06x}",
+                        after.1 == expected.1,
+                        expected.0,
+                        after.0
+                    );
+                }
                 Ok(())
             })();
-            eprintln!("native inherited DACL probe: {inherited_dacl:?}");
+            eprintln!("native and marked DACL probe: {inherited_dacl:?}");
 
             let captured = capture(&source, true)?.expect("captured source ACL");
             let original = AclChunk::from_bytes(captured.data())?;
