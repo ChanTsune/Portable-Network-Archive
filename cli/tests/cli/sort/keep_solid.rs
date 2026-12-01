@@ -519,3 +519,69 @@ fn sort_non_solid_archive_with_keep_solid() {
 
     assert_eq!(archive::get_archive_entry_names(path), ["a.txt", "b.txt"]);
 }
+
+
+#[test]
+fn sort_encrypted_solid_preserves_recorded_acl() {
+    setup();
+    let path = "sort_encrypted_solid_acl.pna";
+    let known = pna::AclChunk::new(pna::acl::NFS4, 0u32.to_be_bytes()).unwrap();
+    let unknown = pna::AclChunk::new(0x8001, vec![0xff, 0x00, 0xfe]).unwrap();
+    let options = pna::WriteOptions::builder()
+        .compression(pna::Compression::ZSTANDARD)
+        .encryption(pna::Encryption::AES)
+        .cipher_mode(pna::CipherMode::GCM)
+        .password(Some("password"))
+        .build();
+    let mut solid = pna::SolidEntryBuilder::new(options).unwrap();
+    for (name, acl) in [("b.txt", &unknown), ("a.txt", &known)] {
+        let mut builder =
+            pna::FileEntryBuilder::new_with_options(name.into(), pna::WriteOptions::store())
+                .unwrap();
+        builder.add_extra_chunk(acl.clone().into_raw_chunk());
+        builder.write_all(name.as_bytes()).unwrap();
+        solid.add_entry(builder.build().unwrap()).unwrap();
+    }
+    let mut out = pna::Archive::write_header(fs::File::create(path).unwrap()).unwrap();
+    out.add_entry(solid.build().unwrap()).unwrap();
+    out.finalize().unwrap();
+
+    cli::Cli::try_parse_from([
+        "pna",
+        "--quiet",
+        "sort",
+        "--keep-solid",
+        "-f",
+        path,
+        "--password",
+        "password",
+    ])
+    .unwrap()
+    .execute()
+    .unwrap();
+
+    let mut archive = pna::Archive::open(path).unwrap();
+    let mut entries = archive.entries();
+    let pna::ReadEntry::Solid(solid) = entries.next().unwrap().unwrap() else {
+        panic!("expected encrypted solid block");
+    };
+    assert!(entries.next().is_none());
+    assert_eq!(solid.encryption(), pna::Encryption::AES);
+    assert_eq!(solid.cipher_mode(), pna::CipherMode::GCM);
+    assert_eq!(solid.compression(), pna::Compression::ZSTANDARD);
+    let options = pna::ReadOptions::with_password(Some("password"));
+    let mut entries = solid.entries(&options).unwrap();
+    for (name, expected) in [("a.txt", known), ("b.txt", unknown)] {
+        let entry = entries.next().unwrap().unwrap();
+        assert_eq!(entry.name().as_str(), name);
+        assert_eq!(entry.acl_chunk().unwrap(), Some(expected));
+        let mut content = Vec::new();
+        entry
+            .reader(&options)
+            .unwrap()
+            .read_to_end(&mut content)
+            .unwrap();
+        assert_eq!(content, name.as_bytes());
+    }
+    assert!(entries.next().is_none());
+}
