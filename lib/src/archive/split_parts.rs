@@ -410,7 +410,10 @@ mod tests {
         let mut archive = Archive::write_split_header(1024, next).unwrap();
         let mut builder = FileEntryBuilder::new("f".into()).unwrap();
         builder.write_all(b"hello").unwrap();
-        archive.add_entry(builder.build().unwrap()).unwrap();
+        let bytes_before_entry = parts.borrow()[0].0.borrow().len();
+        let written = archive.add_entry(builder.build().unwrap()).unwrap();
+        let bytes_after_entry = parts.borrow()[0].0.borrow().len();
+        assert_eq!(written, bytes_after_entry - bytes_before_entry);
         assert_eq!(archive.finalize().unwrap().parts(), 1);
 
         let parts = parts.borrow();
