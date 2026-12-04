@@ -1,5 +1,5 @@
 #[cfg(feature = "memmap")]
-use crate::command::core::{run_process_archive_bytes, run_process_archive_bytes_stoppable};
+use crate::command::core::run_process_archive_bytes_stoppable;
 use crate::ext::*;
 #[cfg(any(unix, windows))]
 use crate::utils::fs::{GroupId, UserId, lchown};
@@ -16,7 +16,7 @@ use crate::{
             path::has_parent_dir_component,
             path_lock::OrderedPathLocks,
             re::{bsd::SubstitutionRule, gnu::TransformRule},
-            read_paths, run_process_archive_readers, run_process_archive_readers_stoppable,
+            read_paths, run_process_archive_readers_stoppable,
         },
     },
     utils::{
@@ -611,144 +611,74 @@ where
     let sequential = rayon::current_num_threads() <= 1;
 
     let (tx, rx) = std::sync::mpsc::channel();
+    let fast_read = fast_read && !globs.is_empty();
     rayon::in_place_scope_fifo(|s| -> anyhow::Result<()> {
-        if fast_read && !globs.is_empty() {
-            run_process_archive_readers_stoppable(
-                reader,
-                read_options,
-                |entry| {
-                    let item = entry.map_err(|e| {
-                        io::Error::new(e.kind(), format!("reading archive entry: {e}"))
-                    })?;
-                    let name = match filter_entry_fast_read(&item, &mut globs, args) {
-                        FastReadFilterAction::Skip(action) => return Ok(action),
-                        FastReadFilterAction::SecuritySkip(action) => {
-                            security_skips.record(item.name().as_str());
-                            return Ok(action);
-                        }
-                        FastReadFilterAction::Accept(name) => name,
-                    };
-                    if args.verbose {
-                        eprintln!("x {}", name);
-                    }
-                    if args.to_stdout {
-                        extract_entry_to_stdout(&item, read_options)?;
-                        if globs.all_matched() {
-                            return Ok(ProcessAction::Stop);
-                        }
+        run_process_archive_readers_stoppable(
+            reader,
+            read_options,
+            |entry| {
+                let item = entry
+                    .map_err(|e| io::Error::new(e.kind(), format!("reading archive entry: {e}")))?;
+                let (name, action) = match filter_entry(&item, &mut globs, args, fast_read) {
+                    FilterResult::Accept(name, action) => (name, action),
+                    FilterResult::Skipped(action) => return Ok(action),
+                    FilterResult::SecuritySkipped => {
+                        security_skips.record(item.name().as_str());
                         return Ok(ProcessAction::Continue);
                     }
-                    if matches!(
-                        item.header().data_kind(),
-                        DataKind::SYMBOLIC_LINK | DataKind::HARD_LINK
-                    ) {
+                };
+                if args.verbose {
+                    eprintln!("x {}", name);
+                }
+                if args.to_stdout {
+                    extract_entry_to_stdout(&item, read_options)?;
+                    return Ok(action);
+                }
+                match item.header().data_kind() {
+                    DataKind::SYMBOLIC_LINK | DataKind::HARD_LINK => {
                         link_entries.push((name, item));
-                        if globs.all_matched() {
-                            return Ok(ProcessAction::Stop);
-                        }
-                        return Ok(ProcessAction::Continue);
                     }
-                    if item.header().data_kind() == DataKind::DIRECTORY {
+                    DataKind::DIRECTORY => {
                         if extract_directory_structure(&item, &name, args).map_err(|e| {
                             io::Error::new(e.kind(), format!("extracting {}: {e}", item.name()))
                         })? {
                             dir_metadata.push((name, item));
                         }
-                        if globs.all_matched() {
-                            return Ok(ProcessAction::Stop);
-                        }
-                        return Ok(ProcessAction::Continue);
                     }
-                    let path = build_output_path(args.out_dir.as_deref(), name.as_path());
-                    let ticket = args.ordered_path_locks.register(&path);
-                    let all_matched = globs.all_matched();
-                    let item_path = item.name().to_string();
-                    if sequential {
-                        let _guard = ticket.wait_for_turn();
-                        extract_file_entry(item, &name, read_options, args).map_err(|e| {
-                            io::Error::new(e.kind(), format!("extracting {}: {e}", item_path))
-                        })?;
-                    } else {
-                        let tx = tx.clone();
-                        s.spawn_fifo(move |_| {
+                    _ => {
+                        let path = build_output_path(args.out_dir.as_deref(), name.as_path());
+                        let ticket = args.ordered_path_locks.register(&path);
+                        let item_path = item.name().to_string();
+                        if sequential {
                             let _guard = ticket.wait_for_turn();
-                            tx.send(
-                                extract_file_entry(item, &name, read_options, args)
-                                    .with_context(|| format!("extracting {}", item_path)),
-                            )
-                            .unwrap_or_else(|_| unreachable!("receiver is held by scope owner"));
-                        });
-                    }
-                    if all_matched {
-                        return Ok(ProcessAction::Stop);
-                    }
-                    Ok(ProcessAction::Continue)
-                },
-                allow_concatenated_archives,
-            )
-            .with_context(|| "streaming archive entries")?;
-        } else {
-            run_process_archive_readers(
-                reader,
-                read_options,
-                |entry| {
-                    let item = entry.map_err(|e| {
-                        io::Error::new(e.kind(), format!("reading archive entry: {e}"))
-                    })?;
-                    let name = match filter_entry(&item, &mut globs, args) {
-                        FilterResult::Skipped => return Ok(()),
-                        FilterResult::SecuritySkipped => {
-                            security_skips.record(item.name().as_str());
-                            return Ok(());
+                            let error_path = if fast_read {
+                                item_path.as_str()
+                            } else {
+                                name.as_str()
+                            };
+                            extract_file_entry(item, &name, read_options, args).map_err(|e| {
+                                io::Error::new(e.kind(), format!("extracting {}: {e}", error_path))
+                            })?;
+                        } else {
+                            let tx = tx.clone();
+                            s.spawn_fifo(move |_| {
+                                let _guard = ticket.wait_for_turn();
+                                tx.send(
+                                    extract_file_entry(item, &name, read_options, args)
+                                        .with_context(|| format!("extracting {}", item_path)),
+                                )
+                                .unwrap_or_else(|_| {
+                                    unreachable!("receiver is held by scope owner")
+                                });
+                            });
                         }
-                        FilterResult::Accept(name) => name,
-                    };
-                    if args.verbose {
-                        eprintln!("x {}", name);
                     }
-                    if args.to_stdout {
-                        return extract_entry_to_stdout(&item, read_options);
-                    }
-                    if matches!(
-                        item.header().data_kind(),
-                        DataKind::SYMBOLIC_LINK | DataKind::HARD_LINK
-                    ) {
-                        link_entries.push((name, item));
-                        return Ok(());
-                    }
-                    if item.header().data_kind() == DataKind::DIRECTORY {
-                        if extract_directory_structure(&item, &name, args).map_err(|e| {
-                            io::Error::new(e.kind(), format!("extracting {}: {e}", item.name()))
-                        })? {
-                            dir_metadata.push((name, item));
-                        }
-                        return Ok(());
-                    }
-                    let path = build_output_path(args.out_dir.as_deref(), name.as_path());
-                    let ticket = args.ordered_path_locks.register(&path);
-                    let item_path = item.name().to_string();
-                    if sequential {
-                        let _guard = ticket.wait_for_turn();
-                        extract_file_entry(item, &name, read_options, args).map_err(|e| {
-                            io::Error::new(e.kind(), format!("extracting {}: {e}", name))
-                        })?;
-                    } else {
-                        let tx = tx.clone();
-                        s.spawn_fifo(move |_| {
-                            let _guard = ticket.wait_for_turn();
-                            tx.send(
-                                extract_file_entry(item, &name, read_options, args)
-                                    .with_context(|| format!("extracting {}", item_path)),
-                            )
-                            .unwrap_or_else(|_| unreachable!("receiver is held by scope owner"));
-                        });
-                    }
-                    Ok(())
-                },
-                allow_concatenated_archives,
-            )
-            .with_context(|| "streaming archive entries")?;
-        }
+                }
+                Ok(action)
+            },
+            allow_concatenated_archives,
+        )
+        .with_context(|| "streaming archive entries")?;
         drop(tx);
         Ok(())
     })?;
@@ -811,120 +741,56 @@ where
 
     let (tx, rx) = std::sync::mpsc::channel();
 
+    let fast_read = fast_read && !globs.is_empty();
     rayon::scope_fifo(|s| -> anyhow::Result<()> {
-        if fast_read && !globs.is_empty() {
-            #[hooq::skip_all]
-            run_process_archive_bytes_stoppable(archives, read_options, |entry| {
-                let item = entry
-                    .map_err(|e| io::Error::new(e.kind(), format!("reading archive entry: {e}")))?;
-                let name = match filter_entry_fast_read(&item, &mut globs, args) {
-                    FastReadFilterAction::Skip(action) => return Ok(action),
-                    FastReadFilterAction::SecuritySkip(action) => {
-                        security_skips.record(item.name().as_str());
-                        return Ok(action);
-                    }
-                    FastReadFilterAction::Accept(name) => name,
-                };
-                if args.verbose {
-                    eprintln!("x {}", name);
-                }
-                if args.to_stdout {
-                    extract_entry_to_stdout(&item, read_options)?;
-                    if globs.all_matched() {
-                        return Ok(ProcessAction::Stop);
-                    }
+        #[hooq::skip_all]
+        run_process_archive_bytes_stoppable(archives, read_options, |entry| {
+            let item = entry
+                .map_err(|e| io::Error::new(e.kind(), format!("reading archive entry: {e}")))?;
+            let (name, action) = match filter_entry(&item, &mut globs, args, fast_read) {
+                FilterResult::Accept(name, action) => (name, action),
+                FilterResult::Skipped(action) => return Ok(action),
+                FilterResult::SecuritySkipped => {
+                    security_skips.record(item.name().as_str());
                     return Ok(ProcessAction::Continue);
                 }
-                if matches!(
-                    item.header().data_kind(),
-                    DataKind::SYMBOLIC_LINK | DataKind::HARD_LINK
-                ) {
+            };
+            if args.verbose {
+                eprintln!("x {}", name);
+            }
+            if args.to_stdout {
+                extract_entry_to_stdout(&item, read_options)?;
+                return Ok(action);
+            }
+            match item.header().data_kind() {
+                DataKind::SYMBOLIC_LINK | DataKind::HARD_LINK => {
                     link_entries.push((name, item.into()));
-                    if globs.all_matched() {
-                        return Ok(ProcessAction::Stop);
-                    }
-                    return Ok(ProcessAction::Continue);
                 }
-                if item.header().data_kind() == DataKind::DIRECTORY {
+                DataKind::DIRECTORY => {
                     if extract_directory_structure(&item, &name, args).map_err(|e| {
                         io::Error::new(e.kind(), format!("extracting {}: {e}", item.name()))
                     })? {
                         dir_metadata.push((name, item.into()));
                     }
-                    if globs.all_matched() {
-                        return Ok(ProcessAction::Stop);
-                    }
-                    return Ok(ProcessAction::Continue);
                 }
-                let path = build_output_path(args.out_dir.as_deref(), name.as_path());
-                let ticket = args.ordered_path_locks.register(&path);
-                let tx = tx.clone();
-                let all_matched = globs.all_matched();
-                s.spawn_fifo(move |_| {
-                    let _guard = ticket.wait_for_turn();
+                _ => {
+                    let path = build_output_path(args.out_dir.as_deref(), name.as_path());
+                    let ticket = args.ordered_path_locks.register(&path);
                     let item_path = item.name().to_string();
-                    tx.send(
-                        extract_file_entry(item, &name, read_options, args)
-                            .with_context(|| format!("extracting {}", item_path)),
-                    )
-                    .unwrap_or_else(|_| unreachable!("receiver is held by scope owner"));
-                });
-                if all_matched {
-                    return Ok(ProcessAction::Stop);
+                    let tx = tx.clone();
+                    s.spawn_fifo(move |_| {
+                        let _guard = ticket.wait_for_turn();
+                        tx.send(
+                            extract_file_entry(item, &name, read_options, args)
+                                .with_context(|| format!("extracting {}", item_path)),
+                        )
+                        .unwrap_or_else(|_| unreachable!("receiver is held by scope owner"));
+                    });
                 }
-                Ok(ProcessAction::Continue)
-            })
-            .with_context(|| "streaming archive entries")?;
-        } else {
-            #[hooq::skip_all]
-            run_process_archive_bytes(archives, read_options, |entry| {
-                let item = entry
-                    .map_err(|e| io::Error::new(e.kind(), format!("reading archive entry: {e}")))?;
-                let name = match filter_entry(&item, &mut globs, args) {
-                    FilterResult::Skipped => return Ok(()),
-                    FilterResult::SecuritySkipped => {
-                        security_skips.record(item.name().as_str());
-                        return Ok(());
-                    }
-                    FilterResult::Accept(name) => name,
-                };
-                if args.verbose {
-                    eprintln!("x {}", name);
-                }
-                if args.to_stdout {
-                    return extract_entry_to_stdout(&item, read_options);
-                }
-                if matches!(
-                    item.header().data_kind(),
-                    DataKind::SYMBOLIC_LINK | DataKind::HARD_LINK
-                ) {
-                    link_entries.push((name, item.into()));
-                    return Ok(());
-                }
-                if item.header().data_kind() == DataKind::DIRECTORY {
-                    if extract_directory_structure(&item, &name, args).map_err(|e| {
-                        io::Error::new(e.kind(), format!("extracting {}: {e}", item.name()))
-                    })? {
-                        dir_metadata.push((name, item.into()));
-                    }
-                    return Ok(());
-                }
-                let path = build_output_path(args.out_dir.as_deref(), name.as_path());
-                let ticket = args.ordered_path_locks.register(&path);
-                let item_path = item.name().to_string();
-                let tx = tx.clone();
-                s.spawn_fifo(move |_| {
-                    let _guard = ticket.wait_for_turn();
-                    tx.send(
-                        extract_file_entry(item, &name, read_options, args)
-                            .with_context(|| format!("extracting {}", item_path)),
-                    )
-                    .unwrap_or_else(|_| unreachable!("receiver is held by scope owner"));
-                });
-                Ok(())
-            })
-            .with_context(|| "streaming archive entries")?;
-        }
+            }
+            Ok(action)
+        })
+        .with_context(|| "streaming archive entries")?;
         drop(tx);
         Ok(())
     })?;
@@ -976,22 +842,35 @@ fn filter_entry<T: AsRef<[u8]>>(
     item: &NormalEntry<T>,
     globs: &mut BsdGlobMatcher<'_>,
     args: &OutputOption<'_>,
+    fast_read: bool,
 ) -> FilterResult
 where
     pna::RawChunk<T>: Chunk,
 {
     let item_name = item.name();
-    if !globs.is_empty() && !globs.matches(item_name) {
+    let matched = if fast_read {
+        globs.matches_any_pattern(item_name)
+    } else {
+        globs.is_empty() || globs.matches(item_name)
+    };
+    if !matched {
         log::debug!("Skip: {item_name}");
-        return FilterResult::Skipped;
+        return FilterResult::Skipped(ProcessAction::Continue);
     }
     if args.filter.excluded(item_name) {
         log::debug!("Skip: {item_name}");
-        return FilterResult::Skipped;
+        return FilterResult::Skipped(ProcessAction::Continue);
     }
+    let action = |globs: &BsdGlobMatcher<'_>| {
+        if fast_read && globs.all_matched() {
+            ProcessAction::Stop
+        } else {
+            ProcessAction::Continue
+        }
+    };
     if !entry_matches_time_filters(item, &args.time_filters) {
         log::debug!("Skip: {item_name}");
-        return FilterResult::Skipped;
+        return FilterResult::Skipped(action(globs));
     }
     let Some(name) = args.pathname_editor.edit_entry_name(item_name.as_path()) else {
         // Distinguish security-related skips (path traversal) from benign skips
@@ -1001,9 +880,12 @@ where
             return FilterResult::SecuritySkipped;
         }
         log::debug!("Skip: {item_name}");
-        return FilterResult::Skipped;
+        return FilterResult::Skipped(ProcessAction::Continue);
     };
-    FilterResult::Accept(name)
+    if fast_read {
+        globs.mark_satisfied(item_name);
+    }
+    FilterResult::Accept(name, action(globs))
 }
 
 /// Entries skipped for path-security reasons during a single extraction.
@@ -1071,10 +953,10 @@ pub(crate) enum Outcome {
 
 /// Result of filtering an entry before extraction.
 enum FilterResult {
-    /// Entry accepted for extraction.
-    Accept(EntryName),
+    /// Entry accepted for extraction, with the action to take after processing it.
+    Accept(EntryName, ProcessAction),
     /// Entry skipped by user-specified filters (glob, exclude, time).
-    Skipped,
+    Skipped(ProcessAction),
     /// Entry skipped due to path security violation (traversal, empty after strip).
     SecuritySkipped,
 }
@@ -1088,49 +970,6 @@ pub(crate) enum ExtractResult {
     Skipped,
     /// Entry skipped due to unsafe link target.
     SecuritySkipped,
-}
-
-enum FastReadFilterAction {
-    Accept(EntryName),
-    Skip(ProcessAction),
-    SecuritySkip(ProcessAction),
-}
-
-fn filter_entry_fast_read<T: AsRef<[u8]>>(
-    item: &NormalEntry<T>,
-    globs: &mut BsdGlobMatcher<'_>,
-    args: &OutputOption<'_>,
-) -> FastReadFilterAction
-where
-    pna::RawChunk<T>: Chunk,
-{
-    let item_path = item.name().as_str();
-    if !globs.matches_any_pattern(item_path) {
-        log::debug!("Skip: {item_path}");
-        return FastReadFilterAction::Skip(ProcessAction::Continue);
-    }
-    if args.filter.excluded(item.name()) {
-        log::debug!("Skip: {item_path}");
-        return FastReadFilterAction::Skip(ProcessAction::Continue);
-    }
-    if !entry_matches_time_filters(item, &args.time_filters) {
-        log::debug!("Skip: {item_path}");
-        return if globs.all_matched() {
-            FastReadFilterAction::Skip(ProcessAction::Stop)
-        } else {
-            FastReadFilterAction::Skip(ProcessAction::Continue)
-        };
-    }
-    let Some(name) = args.pathname_editor.edit_entry_name(item.name().as_path()) else {
-        if has_parent_dir_component(item_path) {
-            log::warn!("Skipping entry with unsafe path: {item_path}");
-            return FastReadFilterAction::SecuritySkip(ProcessAction::Continue);
-        }
-        log::debug!("Skip: {item_path}");
-        return FastReadFilterAction::Skip(ProcessAction::Continue);
-    };
-    globs.mark_satisfied(item_path);
-    FastReadFilterAction::Accept(name)
 }
 
 /// Result of checking whether extraction should proceed for a given path.
