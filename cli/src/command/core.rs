@@ -1441,25 +1441,11 @@ where
     R: Read,
     F: FnMut(&mut Archive<R>) -> io::Result<()>,
 {
-    let mut iter = provider.into_iter();
-    let mut archive = Archive::read_header(iter.next().expect(""))?;
-    loop {
-        processor(&mut archive)?;
-        if archive.has_next_archive() {
-            archive = next_archive_part_reader(archive, iter.next())?;
-            continue;
-        }
-        if !allow_concatenated_archives {
-            break;
-        }
-        let reader = archive.into_inner();
-        match Archive::read_header(reader) {
-            Ok(next) => archive = next,
-            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => break,
-            Err(err) => return Err(err),
-        }
-    }
-    Ok(())
+    run_across_archive_readers_stoppable(
+        provider,
+        |archive| processor(archive).map(|()| ProcessAction::Continue),
+        allow_concatenated_archives,
+    )
 }
 
 fn run_across_archive_readers_stoppable<R, F>(
@@ -1503,12 +1489,10 @@ pub(crate) fn run_process_archive_readers<F>(
 where
     F: FnMut(io::Result<NormalEntry>) -> io::Result<()>,
 {
-    run_read_entries_readers(
+    run_process_archive_readers_stoppable(
         archive_provider,
-        |entry| match entry? {
-            ReadEntry::Solid(solid) => solid.entries(read_options)?.try_for_each(&mut processor),
-            ReadEntry::Normal(regular) => processor(Ok(regular)),
-        },
+        read_options,
+        |entry| processor(entry).map(|()| ProcessAction::Continue),
         allow_concatenated_archives,
     )
 }
@@ -1549,26 +1533,11 @@ pub(crate) fn run_across_archive_bytes<'d, F>(
 where
     F: FnMut(&mut Archive<&'d [u8]>) -> io::Result<()>,
 {
-    let mut iter = archives.into_iter();
-    let mut archive = Archive::read_header_from_slice(iter.next().expect(""))?;
-
-    loop {
-        processor(&mut archive)?;
-        if archive.has_next_archive() {
-            archive = next_archive_part_bytes(archive, iter.next())?;
-            continue;
-        }
-        if !allow_concatenated_archives {
-            break;
-        }
-        let bytes = archive.into_inner();
-        match Archive::read_header_from_slice(bytes) {
-            Ok(next) => archive = next,
-            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => break,
-            Err(err) => return Err(err),
-        }
-    }
-    Ok(())
+    run_across_archive_bytes_stoppable(
+        archives,
+        |archive| processor(archive).map(|()| ProcessAction::Continue),
+        allow_concatenated_archives,
+    )
 }
 
 #[cfg(feature = "memmap")]
@@ -1580,9 +1549,9 @@ pub(crate) fn run_read_entries_bytes<'d, F>(
 where
     F: FnMut(io::Result<ReadEntry<Cow<'d, [u8]>>>) -> io::Result<()>,
 {
-    run_across_archive_bytes(
+    run_read_entries_bytes_stoppable(
         archives,
-        |archive| archive.entries_slice().try_for_each(&mut processor),
+        |entry| processor(entry).map(|()| ProcessAction::Continue),
         allow_concatenated_archives,
     )
 }
@@ -1596,16 +1565,9 @@ pub(crate) fn run_process_archive_bytes<'d, F>(
 where
     F: FnMut(io::Result<NormalEntry<Cow<'d, [u8]>>>) -> io::Result<()>,
 {
-    run_read_entries_bytes(
-        archives,
-        |entry| match entry? {
-            ReadEntry::Solid(s) => s
-                .entries(read_options)?
-                .try_for_each(|r| processor(r.map(Into::into))),
-            ReadEntry::Normal(r) => processor(Ok(r)),
-        },
-        false,
-    )
+    run_process_archive_bytes_stoppable(archives, read_options, |entry| {
+        processor(entry).map(|()| ProcessAction::Continue)
+    })
 }
 
 #[cfg(feature = "memmap")]
@@ -1727,9 +1689,9 @@ pub(crate) fn run_read_entries_readers<F>(
 where
     F: FnMut(io::Result<ReadEntry>) -> io::Result<()>,
 {
-    run_across_archive_readers(
+    run_read_entries_readers_stoppable(
         archive_provider,
-        |archive| archive.entries().try_for_each(&mut processor),
+        |entry| processor(entry).map(|()| ProcessAction::Continue),
         allow_concatenated_archives,
     )
 }
