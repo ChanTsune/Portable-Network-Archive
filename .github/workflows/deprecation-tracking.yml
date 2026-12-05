@@ -2,8 +2,10 @@ name: Track deprecated interfaces
 
 on:
   # Only merged default-branch PR metadata is read; no pull request checkout.
-  pull_request_target: # zizmor: ignore[dangerous-triggers]
-    types: [closed]
+  # Merges into the default branch are observed via push because GitHub blocks
+  # pull_request_target by default on public repositories.
+  push:
+    branches: ["main"]
     paths:
       - 'lib/src/**/*.rs'
       - 'pna/src/**/*.rs'
@@ -25,7 +27,7 @@ jobs:
   track:
     name: Inspect merged deprecations
     if: >-
-      (github.event_name == 'pull_request_target' && github.event.pull_request.merged && github.event.pull_request.base.ref == github.event.repository.default_branch) ||
+      github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -33,27 +35,35 @@ jobs:
       pull-requests: read # inspect merged changes
       actions: write # dispatch OpenCode deprecation tracking
     steps:
-      # Re-checks the merged/default contract for manually supplied PR numbers,
-      # then looks for a deprecation introduction in Cargo source files. Files
-      # over the API patch cutoff have no patch and remain candidates.
+      # Resolves the pull request merged into the default branch from the head
+      # commit on push, re-checks the merged/default contract for manually
+      # supplied PR numbers, then looks for a deprecation introduction in Cargo
+      # source files. Files over the API patch cutoff have no patch and remain
+      # candidates.
       - name: Inspect merged deprecations
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
-          PULL_NUMBER: ${{ inputs.pull_number || github.event.pull_request.number }}
+          PULL_NUMBER: ${{ inputs.pull_number }}
+          COMMIT_SHA: ${{ github.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          [[ "$PULL_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "PULL_NUMBER must be a positive PR number"; exit 1; }
-          # The job condition proves the automatic path is a merged default-branch
-          # PR; only the manually supplied PR number is re-verified here.
-          merged=true
-          if [ "$EVENT_NAME" = workflow_dispatch ]; then
-            pull=$(gh api "repos/$REPO/pulls/$PULL_NUMBER")
-            merged=$(jq -r --arg default_branch "$DEFAULT_BRANCH" \
-              '.merged and .base.ref == $default_branch' <<<"$pull")
+          if [ "$EVENT_NAME" = push ]; then
+            PULL_NUMBER=$(gh api "repos/$REPO/commits/$COMMIT_SHA/pulls" --jq '.[0].number // empty')
           fi
+          if [ -z "$PULL_NUMBER" ]; then
+            echo "No merged pull request is associated with $COMMIT_SHA; nothing to inspect."
+            printf '{}' | jq --arg sha "$COMMIT_SHA" \
+              --argjson merged false --argjson candidate false --argjson applied false \
+              '{commit: $sha, pull: null, merged: $merged, candidate: $candidate, applied: $applied}'
+            exit 0
+          fi
+          [[ "$PULL_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "PULL_NUMBER must be a positive PR number"; exit 1; }
+          pull=$(gh api "repos/$REPO/pulls/$PULL_NUMBER")
+          merged=$(jq -r --arg default_branch "$DEFAULT_BRANCH" \
+            '.merged and .base.ref == $default_branch' <<<"$pull")
           files=$(gh api "repos/$REPO/pulls/$PULL_NUMBER/files?per_page=100" --paginate --slurp)
           candidate=$(jq -r '
             [ flatten[]
