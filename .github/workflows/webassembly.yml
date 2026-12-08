@@ -43,7 +43,7 @@ jobs:
           - wasm32-wasip2
         include:
           - target: wasm32-unknown-emscripten
-            container: emscripten/emsdk:7.0.3@sha256:703408bd4840c3e2be1a774b7887bd2f70371e4be59c797a3de04e5e09144a11
+            container: emscripten/emsdk:7.0.4@sha256:b464d7ebaa6bd9998343abb6d79151d7c4ad3ed652113dccb3d4bd33fe2b8f8d
             runner: ubuntu-latest
           - target: wasm32-unknown-unknown
             runner: ubuntu-24.04-arm
