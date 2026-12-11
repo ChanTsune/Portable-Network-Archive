@@ -73,3 +73,64 @@ fn xattr_get_dump() {
         "\n",
     ));
 }
+
+/// A dump must transfer attribute flags as well as names and values.
+#[test]
+fn xattr_dump_restore_preserves_flags() {
+    use crate::utils::archive;
+    use std::{fs, io::Write};
+
+    setup();
+    let root = "xattr_dump_restore_preserves_flags";
+    fs::create_dir_all(root).unwrap();
+    let source = format!("{root}/source.pna");
+    let destination = format!("{root}/destination.pna");
+    let dump = format!("{root}/attrs.dump");
+    let expected = vec![
+        archive::xattr("user.normal", b"normal"),
+        archive::xattr("user.required", b"required").with_flags(0x80),
+        archive::xattr("user.unknown", b"unknown").with_flags(0x81),
+    ];
+
+    for (path, attrs) in [
+        (source.as_str(), expected.clone()),
+        (destination.as_str(), vec![]),
+    ] {
+        let mut writer = pna::Archive::write_header(fs::File::create(path).unwrap()).unwrap();
+        writer
+            .write_file(
+                "file".into(),
+                pna::Metadata::new().with_xattrs(attrs),
+                pna::WriteOptions::store(),
+                |writer| writer.write_all(b"content"),
+            )
+            .unwrap();
+        writer.finalize().unwrap();
+    }
+
+    let output = cargo_bin_cmd!("pna")
+        .args(["--quiet", "xattr", "get", "-f", &source, "file", "--dump"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    fs::write(&dump, output).unwrap();
+    cargo_bin_cmd!("pna")
+        .args([
+            "--quiet",
+            "xattr",
+            "set",
+            "-f",
+            &destination,
+            "--restore",
+            &dump,
+        ])
+        .assert()
+        .success();
+
+    assert_eq!(
+        archive::xattrs_by_entry(&destination, None),
+        vec![("file".to_owned(), expected)]
+    );
+}

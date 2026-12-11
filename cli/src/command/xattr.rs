@@ -13,7 +13,7 @@ use base64::Engine;
 use bstr::{ByteSlice, io::BufReadExt};
 use clap::{ArgAction, ArgGroup, Parser, ValueEnum, ValueHint};
 use indexmap::IndexMap;
-use pna::{NormalEntry, ReadOptions};
+use pna::{ExtendedAttribute, NormalEntry, ReadOptions, XattrName, XattrValue};
 use regex::Regex;
 use std::{
     borrow::Cow,
@@ -243,6 +243,9 @@ fn archive_get_xattr(args: GetXattrCommand) -> anyhow::Result<()> {
                     .filter(|a| dump_option.is_match(a.name()))
                 {
                     if dump_option.dump {
+                        if attr.flags() != 0 {
+                            writeln!(output, "# flags: 0x{:02x}", attr.flags())?;
+                        }
                         write!(output, "{}=", attr.name())?;
                         write_encoded_value(&mut output, attr.value(), encoding)?;
                         writeln!(output)?;
@@ -300,7 +303,7 @@ fn archive_set_xattr(args: SetXattrCommand, umask: Umask) -> anyhow::Result<()> 
 }
 
 enum SetAttrStrategy<'s> {
-    Restore(HashMap<String, Vec<(String, Value)>>),
+    Restore(Dump),
     Apply {
         globs: GlobPatterns<'s>,
         name: Option<pna::XattrName>,
@@ -329,22 +332,12 @@ impl SetAttrStrategy<'_> {
                         .metadata()
                         .xattrs()
                         .iter()
-                        .map(|it| (it.name(), it.value()))
-                        .chain(attrs.iter().map(|(k, v)| (k.as_str(), v.as_bytes())))
-                        .collect::<IndexMap<_, _>>();
-                    let xattrs = xattrs
-                        .into_iter()
-                        .map(|(key, value)| -> io::Result<pna::ExtendedAttribute> {
-                            // dump-file-derived names/values may exceed the
-                            // u32 length prefix; existing entry xattrs are
-                            // already bounded by their newtype invariants.
-                            let name = pna::XattrName::try_from(key)
-                                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-                            let value = pna::XattrValue::try_from(value)
-                                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-                            Ok(pna::ExtendedAttribute::new(name, value))
-                        })
-                        .collect::<io::Result<Vec<_>>>()?;
+                        .chain(attrs)
+                        .map(|attr| (attr.name(), attr))
+                        .collect::<IndexMap<_, _>>()
+                        .into_values()
+                        .cloned()
+                        .collect::<Vec<_>>();
                     let metadata = entry.metadata().clone().with_xattrs(xattrs);
                     Ok(entry.with_metadata(metadata))
                 } else {
@@ -380,27 +373,53 @@ impl EntryTransform for SetAttrStrategy<'_> {
     }
 }
 
-fn parse_dump(reader: impl io::BufRead) -> io::Result<HashMap<String, Vec<(String, Value)>>> {
+type Dump = HashMap<String, Vec<ExtendedAttribute>>;
+
+fn parse_dump(reader: impl io::BufRead) -> io::Result<Dump> {
     let mut result = HashMap::<_, Vec<_>>::new();
     let mut current_file = None;
+    let mut flags = None;
 
     for line in reader.byte_lines() {
         let line = line?;
         if let Some(path) = line.strip_prefix(b"# file: ") {
+            if flags.is_some() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
             current_file = Some(
                 String::from_utf8(path.into())
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
             );
         } else if let Some(file) = &current_file {
+            if let Some(hex) = line
+                .strip_prefix(b"# flags: 0x")
+                .filter(|_| !line.contains(&b'='))
+            {
+                if flags.is_some() || hex.len() != 2 {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let hex = std::str::from_utf8(hex).map_err(|_| io::ErrorKind::InvalidData)?;
+                flags = Some(u8::from_str_radix(hex, 16).map_err(|_| io::ErrorKind::InvalidData)?);
+                continue;
+            }
             // TODO: use slice::split_once when it is stabilized.
             if let Some((key, value)) = line.split_once_str("=") {
                 let key = String::from_utf8(key.into())
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
                 let value = Value::try_from(value)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-                result.entry(file.clone()).or_default().push((key, value));
+                let name = XattrName::try_from(key)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                let value = XattrValue::try_from(value.0)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                let attr = ExtendedAttribute::new(name, value)
+                    .with_flags(flags.take().unwrap_or_default());
+                result.entry(file.clone()).or_default().push(attr);
             }
         }
+    }
+    if flags.is_some() {
+        return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(result)
 }
@@ -426,24 +445,19 @@ fn transform_xattr(
 ) -> io::Result<Vec<pna::ExtendedAttribute>> {
     let mut xattrs = xattrs
         .iter()
-        .map(|it| (it.name(), it.value()))
+        .map(|attr| (attr.name(), Cow::Borrowed(attr)))
         .collect::<IndexMap<_, _>>();
     if let Some(name) = name {
-        xattrs.insert(name.as_str(), value);
+        let flags = xattrs.get(name.as_str()).map_or(0, |attr| attr.flags());
+        let value = XattrValue::try_from(value)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let attr = ExtendedAttribute::new(name.clone(), value).with_flags(flags);
+        xattrs.insert(name.as_str(), Cow::Owned(attr));
     }
     if let Some(name) = remove {
-        xattrs.shift_remove_entry(name);
+        xattrs.shift_remove(name);
     }
-    xattrs
-        .into_iter()
-        .map(|(key, value)| -> io::Result<pna::ExtendedAttribute> {
-            let name = pna::XattrName::try_from(key)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            let value = pna::XattrValue::try_from(value)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            Ok(pna::ExtendedAttribute::new(name, value))
-        })
-        .collect()
+    Ok(xattrs.into_values().map(Cow::into_owned).collect())
 }
 
 #[derive(thiserror::Error, Clone, Eq, PartialEq, Debug)]
@@ -602,6 +616,14 @@ mod tests {
         output
     }
 
+    fn attr(name: &str, value: &[u8], flags: u8) -> ExtendedAttribute {
+        ExtendedAttribute::new(
+            XattrName::try_from(name).unwrap(),
+            XattrValue::try_from(value).unwrap(),
+        )
+        .with_flags(flags)
+    }
+
     #[test]
     fn parse_dump_for_restore() {
         assert_eq!(
@@ -621,11 +643,11 @@ mod tests {
             maplit::hashmap! {
                 "path/to/file1".into() =>
                 vec![
-                    ("user.a".into(), Value("abc".into())),
-                    ("user.b".into(), Value(vec![1, 2])),
+                    attr("user.a", b"abc", 0),
+                    attr("user.b", &[1, 2], 0),
                 ],
                 "path/to/file2".into() =>
-                vec![("user.c".into(), Value("abc".into()))],
+                vec![attr("user.c", b"abc", 0)],
 
             }
         );
@@ -728,6 +750,53 @@ mod tests {
                 pna::XattrName::try_from("key").unwrap(),
                 pna::XattrValue::try_from(b"value".as_slice()).unwrap(),
             ),]
+        );
+    }
+
+    #[test]
+    fn parse_dump_preserves_flags_per_attribute() {
+        let dump = b"# file: file\n# flags: 0x80\nA=0x01\nB=0x02\n# flags: 0xff\nC=0x03\n";
+        let parsed = parse_dump(dump.as_slice()).unwrap();
+        assert_eq!(
+            parsed["file"],
+            vec![
+                attr("A", &[1], 0x80),
+                attr("B", &[2], 0),
+                attr("C", &[3], 0xff),
+            ]
+        );
+        assert!(parse_dump(b"# file: file\n# flags: 0xGG\nA=0x01\n".as_slice()).is_err());
+        assert!(parse_dump(b"# file: file\n# flags: 0x80\n".as_slice()).is_err());
+        assert_eq!(
+            parse_dump(b"# file: file\n# flags: 0x80=0x01\n".as_slice()).unwrap()["file"],
+            vec![attr("# flags: 0x80", &[1], 0)]
+        );
+    }
+
+    #[test]
+    fn editing_xattr_preserves_flags() {
+        let key = pna::XattrName::try_from("key").unwrap();
+        let attr = pna::ExtendedAttribute::new(
+            key.clone(),
+            pna::XattrValue::try_from(b"origin".as_slice()).unwrap(),
+        )
+        .with_flags(0x80);
+        let edited = transform_xattr(&[attr], Some(&key), b"changed", None).unwrap();
+        assert_eq!(edited[0].flags(), 0x80);
+        assert_eq!(edited[0].value(), b"changed");
+    }
+
+    #[test]
+    fn editing_xattr_preserves_order_and_other_attributes() {
+        let attrs = [
+            attr("a", b"first", 0x81),
+            attr("b", b"second", 0x80),
+            attr("c", b"third", 0xff),
+        ];
+        let key = XattrName::try_from("b").unwrap();
+        assert_eq!(
+            transform_xattr(&attrs, Some(&key), b"changed", Some("c")).unwrap(),
+            vec![attrs[0].clone(), attr("b", b"changed", 0x80)]
         );
     }
 
