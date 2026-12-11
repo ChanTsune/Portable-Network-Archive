@@ -806,7 +806,7 @@ pub(crate) fn collect_items_with_state(
                     Some((StoreAs::Symlink(link_target_type), meta))
                 } else if is_file {
                     if let Some(linked) = hardlink_resolver.resolve(entry_path).ok().flatten() {
-                        Some((StoreAs::Hardlink(linked), fs::symlink_metadata(entry_path)?))
+                        Some((StoreAs::Hardlink(linked), fs::metadata(entry_path)?))
                     } else {
                         Some((StoreAs::File, fs::metadata(entry_path)?))
                     }
