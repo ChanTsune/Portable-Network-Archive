@@ -1550,6 +1550,34 @@ fn set_symlink_file_times(
     }
 }
 
+fn restore_xattrs(path: &Path, attrs: &[pna::ExtendedAttribute], kind: DataKind) -> io::Result<()> {
+    match utils::fs::set_xattrs(path, attrs) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+            log::warn!(
+                "Extended attributes are not supported for '{}': {}",
+                path.display(),
+                e
+            );
+            Ok(())
+        }
+        // Linux symlinks cannot carry user.* xattrs.
+        Err(e)
+            if cfg!(unix)
+                && kind == DataKind::SYMBOLIC_LINK
+                && e.kind() == io::ErrorKind::PermissionDenied =>
+        {
+            log::warn!(
+                "Permission denied restoring extended attributes for symlink '{}': {}",
+                path.display(),
+                e
+            );
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Restores entry metadata according to the provided keep options.
 ///
 /// - Timestamps are restored for non-file entries (symlinks, directories, hardlinks) via path-based API;
@@ -1607,36 +1635,8 @@ where
     #[cfg(not(target_os = "macos"))]
     let skip_xattr_acl = false;
 
-    #[cfg(unix)]
     if !skip_xattr_acl && matches!(keep_options.xattr_strategy, XattrStrategy::Always) {
-        match utils::os::unix::fs::xattrs::set_xattrs(path, item.metadata().xattrs()) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
-                log::warn!(
-                    "Extended attributes are not supported on filesystem for '{}': {}",
-                    path.display(),
-                    e
-                );
-            }
-            // A symlink cannot carry `user.*` xattrs on Linux, where
-            // `lsetxattr` fails with EPERM. That must not fail extraction of
-            // the symlink entry itself.
-            Err(e)
-                if item.header().data_kind() == DataKind::SYMBOLIC_LINK
-                    && e.kind() == io::ErrorKind::PermissionDenied =>
-            {
-                log::warn!(
-                    "Permission denied restoring extended attributes for symlink '{}': {}",
-                    path.display(),
-                    e
-                );
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    #[cfg(not(unix))]
-    if let XattrStrategy::Always = keep_options.xattr_strategy {
-        log::warn!("Currently extended attribute is not supported on this platform.");
+        restore_xattrs(path, item.metadata().xattrs(), item.header().data_kind())?;
     }
     #[cfg(feature = "acl")]
     if !skip_xattr_acl {
