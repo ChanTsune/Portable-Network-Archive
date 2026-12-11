@@ -1016,7 +1016,11 @@ fn detail_list_entries_to(
                 builder.push_record([
                     String::new(),
                     String::new(),
-                    x.name().into(),
+                    if x.flags() == 0 {
+                        x.name().into()
+                    } else {
+                        format!("{} [flags=0x{:02x}]", x.name(), x.flags())
+                    },
                     x.value().len().to_string(),
                 ]);
                 xattr_rows.push(builder.count_records());
@@ -1345,6 +1349,8 @@ impl Serialize for Base64Value<'_> {
 struct XAttr<'a> {
     key: &'a str,
     value: Base64Value<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flags: Option<u8>,
 }
 
 fn json_line_entries_to(
@@ -1402,6 +1408,7 @@ fn json_line_entries_to(
                         .map(|x| XAttr {
                             key: x.name(),
                             value: Base64Value { value: x.value() },
+                            flags: (x.flags() != 0).then_some(x.flags()),
                         })
                         .collect()
                 }),
@@ -1727,6 +1734,7 @@ mod tests {
         let xattr = XAttr {
             key: "user.empty",
             value: Base64Value { value: b"" },
+            flags: None,
         };
 
         assert_eq!(
@@ -1742,6 +1750,7 @@ mod tests {
             value: Base64Value {
                 value: &[0, 1, 2, 0xff],
             },
+            flags: None,
         };
 
         assert_eq!(
