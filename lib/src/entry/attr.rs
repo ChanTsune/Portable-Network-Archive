@@ -147,6 +147,7 @@ impl From<XattrValue> for Vec<u8> {
 pub struct ExtendedAttribute {
     name: XattrName,
     value: XattrValue,
+    flags: u8,
 }
 
 impl ExtendedAttribute {
@@ -164,7 +165,29 @@ impl ExtendedAttribute {
     /// ```
     #[inline]
     pub const fn new(name: XattrName, value: XattrValue) -> Self {
-        Self { name, value }
+        Self {
+            name,
+            value,
+            flags: 0,
+        }
+    }
+
+    /// Returns the recorded extended-attribute flags.
+    ///
+    /// Bit `0x80` denotes an attribute required for correct file interpretation.
+    /// Unrecognized bits are retained.
+    #[inline]
+    #[must_use]
+    pub const fn flags(&self) -> u8 {
+        self.flags
+    }
+
+    /// Returns this attribute with the given flags.
+    #[inline]
+    #[must_use]
+    pub const fn with_flags(mut self, flags: u8) -> Self {
+        self.flags = flags;
+        self
     }
 
     /// Returns the name of the extended attribute.
@@ -219,23 +242,33 @@ impl ExtendedAttribute {
             .split_first_chunk::<{ mem::size_of::<u32>() }>()
             .ok_or(io::ErrorKind::UnexpectedEof)?;
         let len = u32::from_be_bytes(*len) as usize;
-        let value = value.get(..len).ok_or(io::ErrorKind::UnexpectedEof)?;
+        let (value, trailing) = value
+            .split_at_checked(len)
+            .ok_or(io::ErrorKind::UnexpectedEof)?;
+        let flags = trailing.first().copied().unwrap_or_default();
         let value = XattrValue::new(value.to_vec())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        Ok(Self { name, value })
+        Ok(Self { name, value, flags })
     }
 
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
         let name_bytes = self.name.as_str().as_bytes();
         let value_bytes = self.value.as_slice();
-        let mut vec =
-            Vec::with_capacity(name_bytes.len() + value_bytes.len() + mem::size_of::<u32>() * 2);
+        let mut vec = Vec::with_capacity(
+            name_bytes.len()
+                + value_bytes.len()
+                + mem::size_of::<u32>() * 2
+                + usize::from(self.flags != 0),
+        );
         // Type guarantees name.len() <= u32::MAX (XattrName invariant).
         vec.extend_from_slice(&(name_bytes.len() as u32).to_be_bytes());
         vec.extend_from_slice(name_bytes);
         // Type guarantees value.len() <= u32::MAX (XattrValue invariant).
         vec.extend_from_slice(&(value_bytes.len() as u32).to_be_bytes());
         vec.extend_from_slice(value_bytes);
+        if self.flags != 0 {
+            vec.push(self.flags);
+        }
         vec
     }
 }
@@ -264,6 +297,44 @@ mod tests {
         let xattr = ExtendedAttribute::try_from_bytes(&NAME_VALUE).unwrap();
         assert_eq!(xattr.name(), "name");
         assert_eq!(xattr.value(), b"value");
+    }
+
+    #[test]
+    fn xattr_flags_roundtrip() {
+        for flags in [0, 0x80, 0x81, 0xff] {
+            let mut bytes = NAME_VALUE.to_vec();
+            bytes.push(flags);
+            let attr = ExtendedAttribute::try_from_bytes(&bytes).unwrap();
+            assert_eq!(attr.flags(), flags);
+            assert_eq!(attr.name(), "name");
+            assert_eq!(attr.value(), b"value");
+            assert_eq!(
+                attr.to_bytes(),
+                if flags == 0 {
+                    NAME_VALUE.to_vec()
+                } else {
+                    bytes
+                }
+            );
+        }
+        assert_eq!(
+            ExtendedAttribute::try_from_bytes(&NAME_VALUE)
+                .unwrap()
+                .flags(),
+            0
+        );
+    }
+
+    #[test]
+    fn xattr_ignores_extra_trailing_bytes() {
+        for flags in [0, 0x81] {
+            let mut bytes = NAME_VALUE.to_vec();
+            bytes.extend_from_slice(&[flags, 0xff, 0x42]);
+            let attr = ExtendedAttribute::try_from_bytes(&bytes).unwrap();
+            assert_eq!(attr.flags(), flags);
+            assert_eq!(attr.name(), "name");
+            assert_eq!(attr.value(), b"value");
+        }
     }
 
     #[test]
