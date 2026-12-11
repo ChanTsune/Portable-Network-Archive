@@ -30,6 +30,7 @@ mod migrate;
 mod multipart;
 #[cfg(not(target_family = "wasm"))]
 mod nodump;
+mod preserve_xattrs;
 mod restore_acl;
 mod restore_acl_0_19_1;
 mod solid_mode;
