@@ -1608,6 +1608,10 @@ where
     if item.header().data_kind() != DataKind::FILE {
         restore_path_timestamps(path, item.metadata(), keep_options)?;
     }
+    // Windows EAs must be restored before permissions that may deny FILE_WRITE_EA.
+    if cfg!(windows) && matches!(keep_options.xattr_strategy, XattrStrategy::Always) {
+        restore_xattrs(path, item.metadata().xattrs(), item.header().data_kind())?;
+    }
     let ownership = ResolvedOwnership::from_metadata(item.metadata());
     // A permission-mode-only entry (`fMOd`) is not owner identity and must not
     // fall back to uid/gid 0.
@@ -1635,7 +1639,10 @@ where
     #[cfg(not(target_os = "macos"))]
     let skip_xattr_acl = false;
 
-    if !skip_xattr_acl && matches!(keep_options.xattr_strategy, XattrStrategy::Always) {
+    if !cfg!(windows)
+        && !skip_xattr_acl
+        && matches!(keep_options.xattr_strategy, XattrStrategy::Always)
+    {
         restore_xattrs(path, item.metadata().xattrs(), item.header().data_kind())?;
     }
     #[cfg(feature = "acl")]

@@ -81,17 +81,22 @@ pub(crate) fn chmod<P: AsRef<Path>>(path: P, mode: u16) -> io::Result<()> {
 
 /// Reads the extended attributes of a path.
 ///
-/// On Unix, `follow_links` selects whether xattr operations follow the path's
+/// On Windows, `follow_links` selects the link or its target. On Unix,
+/// `follow_links` selects whether xattr operations follow the path's
 /// symbolic link.
 pub(crate) fn get_xattrs(
     path: &Path,
     follow_links: bool,
 ) -> io::Result<Vec<pna::ExtendedAttribute>> {
+    #[cfg(windows)]
+    fn inner(path: &Path, follow_links: bool) -> io::Result<Vec<pna::ExtendedAttribute>> {
+        windows::fs::xattrs::get_xattrs(path, follow_links)
+    }
     #[cfg(unix)]
     fn inner(path: &Path, follow_links: bool) -> io::Result<Vec<pna::ExtendedAttribute>> {
         crate::utils::os::unix::fs::xattrs::get_xattrs(path, follow_links)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     fn inner(_path: &Path, _follow_links: bool) -> io::Result<Vec<pna::ExtendedAttribute>> {
         Err(io::ErrorKind::Unsupported.into())
     }
@@ -100,11 +105,15 @@ pub(crate) fn get_xattrs(
 
 /// Restores extended attributes without following symbolic links.
 pub(crate) fn set_xattrs(path: &Path, attrs: &[pna::ExtendedAttribute]) -> io::Result<()> {
+    #[cfg(windows)]
+    fn inner(path: &Path, attrs: &[pna::ExtendedAttribute]) -> io::Result<()> {
+        windows::fs::xattrs::set_xattrs(path, attrs)
+    }
     #[cfg(unix)]
     fn inner(path: &Path, attrs: &[pna::ExtendedAttribute]) -> io::Result<()> {
         crate::utils::os::unix::fs::xattrs::set_xattrs(path, attrs)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     fn inner(_path: &Path, _attrs: &[pna::ExtendedAttribute]) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
