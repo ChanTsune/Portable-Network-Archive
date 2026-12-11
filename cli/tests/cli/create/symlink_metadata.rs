@@ -292,6 +292,66 @@ fn create_follow_links_stores_target_timestamps() {
     );
 }
 
+/// Precondition: A symlink points to a file with multiple hard links.
+/// Action: Archive the target and symlink in that order with --follow-links.
+/// Expectation: The symlink is stored as a hard link with the target's mtime.
+#[cfg(any(unix, windows))]
+#[test]
+fn create_follow_links_stores_hardlink_target_timestamps() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    setup();
+    let base = "create_follow_links_stores_hardlink_target_timestamps";
+    init_symlink_resource(base);
+    let target = format!("{base}/target.txt");
+    let link = format!("{base}/link.txt");
+    let archive_path = format!("{base}/test.pna");
+    fs::hard_link(&target, format!("{base}/hardlink.txt")).unwrap();
+
+    let expected = 1_700_000_000;
+    fs::File::options()
+        .write(true)
+        .open(&target)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(expected))
+        .unwrap();
+    assert_ne!(
+        fs::symlink_metadata(&link).unwrap().modified().unwrap(),
+        fs::metadata(&target).unwrap().modified().unwrap()
+    );
+
+    cli::Cli::try_parse_from([
+        "pna",
+        "--quiet",
+        "c",
+        "-f",
+        &archive_path,
+        "--overwrite",
+        "--keep-timestamp",
+        "--follow-links",
+        &target,
+        &link,
+    ])
+    .unwrap()
+    .execute()
+    .unwrap();
+
+    let mut found = false;
+    archive::for_each_entry(&archive_path, |entry| {
+        if entry.header().path().as_str() == link {
+            assert_eq!(entry.header().data_kind(), pna::DataKind::HARD_LINK);
+            assert_eq!(archive::read_hardlink_target(&entry), target);
+            assert_eq!(
+                entry.metadata().modified(),
+                Some(pna::Duration::seconds(expected as i64))
+            );
+            found = true;
+        }
+    })
+    .unwrap();
+    assert!(found, "no followed hard link entry found in archive");
+}
+
 /// Precondition: A target file with permission 0o600 and a symlink pointing to it exist.
 /// Action: Run `pna create` with `--keep-permission` (no --follow-links).
 /// Expectation: The symlink entry's permission reflects the symlink itself, not the target's 0o600.
