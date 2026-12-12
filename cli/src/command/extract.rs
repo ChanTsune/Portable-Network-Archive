@@ -1550,6 +1550,34 @@ fn set_symlink_file_times(
     }
 }
 
+fn restore_xattrs(path: &Path, attrs: &[pna::ExtendedAttribute], kind: DataKind) -> io::Result<()> {
+    match utils::fs::set_xattrs(path, attrs) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+            log::warn!(
+                "Extended attributes are not supported for '{}': {}",
+                path.display(),
+                e
+            );
+            Ok(())
+        }
+        // Linux symlinks cannot carry user.* xattrs.
+        Err(e)
+            if cfg!(unix)
+                && kind == DataKind::SYMBOLIC_LINK
+                && e.kind() == io::ErrorKind::PermissionDenied =>
+        {
+            log::warn!(
+                "Permission denied restoring extended attributes for symlink '{}': {}",
+                path.display(),
+                e
+            );
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Restores entry metadata according to the provided keep options.
 ///
 /// - Timestamps are restored for non-file entries (symlinks, directories, hardlinks) via path-based API;
@@ -1580,6 +1608,10 @@ where
     if item.header().data_kind() != DataKind::FILE {
         restore_path_timestamps(path, item.metadata(), keep_options)?;
     }
+    // Windows EAs must be restored before permissions that may deny FILE_WRITE_EA.
+    if cfg!(windows) && matches!(keep_options.xattr_strategy, XattrStrategy::Always) {
+        restore_xattrs(path, item.metadata().xattrs(), item.header().data_kind())?;
+    }
     let ownership = ResolvedOwnership::from_metadata(item.metadata());
     // A permission-mode-only entry (`fMOd`) is not owner identity and must not
     // fall back to uid/gid 0.
@@ -1607,36 +1639,11 @@ where
     #[cfg(not(target_os = "macos"))]
     let skip_xattr_acl = false;
 
-    #[cfg(unix)]
-    if !skip_xattr_acl && matches!(keep_options.xattr_strategy, XattrStrategy::Always) {
-        match utils::os::unix::fs::xattrs::set_xattrs(path, item.metadata().xattrs()) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
-                log::warn!(
-                    "Extended attributes are not supported on filesystem for '{}': {}",
-                    path.display(),
-                    e
-                );
-            }
-            // A symlink cannot carry `user.*` xattrs on Linux, where
-            // `lsetxattr` fails with EPERM. That must not fail extraction of
-            // the symlink entry itself.
-            Err(e)
-                if item.header().data_kind() == DataKind::SYMBOLIC_LINK
-                    && e.kind() == io::ErrorKind::PermissionDenied =>
-            {
-                log::warn!(
-                    "Permission denied restoring extended attributes for symlink '{}': {}",
-                    path.display(),
-                    e
-                );
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    #[cfg(not(unix))]
-    if let XattrStrategy::Always = keep_options.xattr_strategy {
-        log::warn!("Currently extended attribute is not supported on this platform.");
+    if !cfg!(windows)
+        && !skip_xattr_acl
+        && matches!(keep_options.xattr_strategy, XattrStrategy::Always)
+    {
+        restore_xattrs(path, item.metadata().xattrs(), item.header().data_kind())?;
     }
     #[cfg(feature = "acl")]
     if !skip_xattr_acl {
@@ -2105,5 +2112,120 @@ mod tests {
             ..Default::default()
         };
         assert!(should_restore_owner(&ownership, &OwnerOptions::default()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cli_preserves_eas_and_follows_links() {
+        use crate::cli::Cli;
+        use crate::utils::fs::{get_xattrs, set_xattrs};
+        use clap::Parser;
+        use pna::{ExtendedAttribute, XattrName, XattrValue};
+        use std::fs;
+
+        fn attr(name: &str, flags: u8) -> ExtendedAttribute {
+            ExtendedAttribute::new(
+                XattrName::try_from(name).unwrap(),
+                XattrValue::try_from(b"\x00\xffvalue".as_slice()).unwrap(),
+            )
+            .with_flags(flags)
+        }
+
+        let root = format!("pna-cli-ea-test-{}", std::process::id());
+        fs::create_dir(&root).unwrap();
+        let _cleanup = scopeguard::guard(&root, |root| {
+            let _ = fs::remove_dir_all(root);
+        });
+        let source = format!("{root}/source");
+        let file = format!("{source}/file");
+        let link = format!("{source}/link");
+        let archive = format!("{root}/archive.pna");
+        let out = format!("{root}/out");
+        fs::create_dir(&source).unwrap();
+        fs::write(&file, b"payload").unwrap();
+        let file_attrs = [attr("PNA_NORMAL", 0), attr("PNA_REQUIRED", 0x80)];
+        let dir_attrs = [attr("PNA_DIR", 0)];
+        set_xattrs(Path::new(&file), &file_attrs).unwrap();
+        set_xattrs(Path::new(&source), &dir_attrs).unwrap();
+        std::os::windows::fs::symlink_file("file", &link).unwrap();
+
+        Cli::try_parse_from([
+            "pna",
+            "--quiet",
+            "c",
+            "-f",
+            &archive,
+            "--preserve-xattrs",
+            &source,
+        ])
+        .unwrap()
+        .execute()
+        .unwrap();
+        Cli::try_parse_from([
+            "pna",
+            "--quiet",
+            "x",
+            "-f",
+            &archive,
+            "--preserve-xattrs",
+            "--out-dir",
+            &out,
+            "--strip-components",
+            "1",
+        ])
+        .unwrap()
+        .execute()
+        .unwrap();
+        let restored = format!("{out}/source");
+        assert_eq!(fs::read(format!("{restored}/file")).unwrap(), b"payload");
+        assert!(
+            fs::symlink_metadata(format!("{restored}/link"))
+                .unwrap()
+                .is_symlink()
+        );
+        let actual_file = get_xattrs(Path::new(&format!("{restored}/file")), false).unwrap();
+        for ea in &file_attrs {
+            assert!(actual_file.contains(ea), "{actual_file:?}");
+        }
+        let actual_dir = get_xattrs(Path::new(&restored), false).unwrap();
+        assert!(actual_dir.contains(&dir_attrs[0]), "{actual_dir:?}");
+
+        let archive = format!("{root}/followed.pna");
+        let out = format!("{root}/followed");
+        Cli::try_parse_from([
+            "pna",
+            "--quiet",
+            "c",
+            "-f",
+            &archive,
+            "--preserve-xattrs",
+            "--follow-links",
+            &link,
+        ])
+        .unwrap()
+        .execute()
+        .unwrap();
+        Cli::try_parse_from([
+            "pna",
+            "--quiet",
+            "x",
+            "-f",
+            &archive,
+            "--preserve-xattrs",
+            "--out-dir",
+            &out,
+            "--strip-components",
+            "2",
+        ])
+        .unwrap()
+        .execute()
+        .unwrap();
+        let restored = format!("{out}/link");
+        assert!(!fs::symlink_metadata(&restored).unwrap().is_symlink());
+        assert_eq!(fs::read(&restored).unwrap(), b"payload");
+        let actual = get_xattrs(Path::new(&restored), false).unwrap();
+        for ea in &file_attrs {
+            assert!(actual.contains(ea), "{actual:?}");
+        }
     }
 }

@@ -1136,28 +1136,21 @@ pub(crate) fn build_entry_metadata(
         keep_options.mac_metadata_strategy,
         MacMetadataStrategy::Always
     );
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     let skip_xattr_acl = false;
 
-    #[cfg(unix)]
     if !skip_xattr_acl && matches!(keep_options.xattr_strategy, XattrStrategy::Always) {
-        match utils::os::unix::fs::xattrs::get_xattrs(path) {
-            Ok(xattrs) => {
-                metadata = metadata.with_xattrs(xattrs);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+        match utils::fs::get_xattrs(path, !meta.file_type().is_symlink()) {
+            Ok(xattrs) => metadata = metadata.with_xattrs(xattrs),
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
                 log::warn!(
-                    "Extended attributes are not supported on filesystem for '{}': {}",
+                    "Extended attributes are not supported for '{}': {}",
                     path.display(),
                     e
                 );
             }
             Err(e) => return Err(e),
         }
-    }
-    #[cfg(not(unix))]
-    if let XattrStrategy::Always = keep_options.xattr_strategy {
-        log::warn!("Currently extended attribute is not supported on this platform.");
     }
     Ok(metadata)
 }

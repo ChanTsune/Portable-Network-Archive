@@ -61,6 +61,13 @@ pub(crate) fn set_xattrs<P: AsRef<Path>>(path: P, xattrs: &[ExtendedAttribute]) 
             if is_acl_xattr(x.name()) {
                 continue;
             }
+            if x.flags() != 0 {
+                log::warn!(
+                    "Cannot restore extended attribute flags for '{}' on '{}'",
+                    x.name(),
+                    path.display()
+                );
+            }
             xattr::set(path, x.name(), x.value())?;
         }
         Ok(())
