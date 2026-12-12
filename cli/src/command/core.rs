@@ -1141,7 +1141,8 @@ pub(crate) fn build_entry_metadata(
 
     #[cfg(unix)]
     if !skip_xattr_acl && matches!(keep_options.xattr_strategy, XattrStrategy::Always) {
-        match utils::os::unix::fs::xattrs::get_xattrs(path) {
+        let follow_links = !meta.file_type().is_symlink();
+        match utils::os::unix::fs::xattrs::get_xattrs(path, follow_links) {
             Ok(xattrs) => {
                 metadata = metadata.with_xattrs(xattrs);
             }

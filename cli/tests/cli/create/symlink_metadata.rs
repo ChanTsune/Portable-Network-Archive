@@ -554,3 +554,94 @@ fn roundtrip_broken_symlink_metadata_preserved() {
         PathBuf::from("nonexistent"),
     );
 }
+
+/// Precondition: A file with an extended attribute and a symlink to it exist.
+/// Action: Archive the symlink with and without link following.
+/// Expectation: The target's xattr is stored only when the link is followed.
+#[cfg(unix)]
+#[test]
+fn create_followed_file_symlink_preserves_xattrs() {
+    setup();
+    let base = "create_followed_file_symlink_preserves_xattrs";
+    init_symlink_resource(base);
+    skip_unless!(
+        "xattr",
+        crate::utils::fs_supports_xattr(format!("{base}/target.txt"))
+    );
+    assert_symlink_xattrs(base, "target.txt", "link.txt", pna::DataKind::FILE);
+}
+
+/// Precondition: A directory with an extended attribute and a symlink to it exist.
+/// Action: Archive the symlink with and without link following.
+/// Expectation: The target's xattr is stored only when the link is followed.
+#[cfg(unix)]
+#[test]
+fn create_followed_directory_symlink_preserves_xattrs() {
+    setup();
+    let base = "create_followed_directory_symlink_preserves_xattrs";
+    if Path::new(base).exists() {
+        fs::remove_dir_all(base).unwrap();
+    }
+    fs::create_dir_all(format!("{base}/target")).unwrap();
+    pna::fs::symlink(Path::new("target"), format!("{base}/link")).unwrap();
+    skip_unless!(
+        "xattr",
+        crate::utils::fs_supports_xattr(format!("{base}/target"))
+    );
+    assert_symlink_xattrs(base, "target", "link", pna::DataKind::DIRECTORY);
+}
+
+#[cfg(unix)]
+fn assert_symlink_xattrs(base: &str, target: &str, link: &str, kind: pna::DataKind) {
+    let target = format!("{base}/{target}");
+    let link = format!("{base}/{link}");
+    let archive_path = format!("{base}/test.pna");
+    let name = "user.pna_followed_symlink";
+    let value = b"\x00\xfftarget";
+    xattr::set(&target, name, value).unwrap();
+
+    for follow in [None, Some("--follow-links"), Some("--follow-command-links")] {
+        cli::Cli::try_parse_from(
+            [
+                "pna",
+                "--quiet",
+                "c",
+                "-f",
+                &archive_path,
+                "--overwrite",
+                "--unstable",
+                "--keep-dir",
+                "--preserve-xattrs",
+                &link,
+            ]
+            .into_iter()
+            .chain(follow),
+        )
+        .unwrap()
+        .execute()
+        .unwrap();
+
+        let mut found = false;
+        archive::for_each_entry(&archive_path, |entry| {
+            if entry.header().path().as_str() == link {
+                assert_eq!(
+                    entry.header().data_kind(),
+                    if follow.is_some() {
+                        kind
+                    } else {
+                        pna::DataKind::SYMBOLIC_LINK
+                    },
+                );
+                let attr = entry.metadata().xattrs().iter().find(|x| x.name() == name);
+                assert_eq!(
+                    attr.map(|x| x.value()),
+                    follow.map(|_| value.as_slice()),
+                    "incorrect target xattr for {link} with {follow:?}"
+                );
+                found = true;
+            }
+        })
+        .unwrap();
+        assert!(found, "missing archive entry for {link}");
+    }
+}

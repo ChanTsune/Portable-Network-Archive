@@ -29,15 +29,28 @@ fn is_acl_xattr(name: &str) -> bool {
     }
 }
 
-pub(crate) fn get_xattrs<P: AsRef<Path>>(path: P) -> io::Result<Vec<ExtendedAttribute>> {
-    fn inner(path: &Path) -> io::Result<Vec<ExtendedAttribute>> {
+pub(crate) fn get_xattrs<P: AsRef<Path>>(
+    path: P,
+    follow_links: bool,
+) -> io::Result<Vec<ExtendedAttribute>> {
+    fn inner(path: &Path, follow_links: bool) -> io::Result<Vec<ExtendedAttribute>> {
+        let names = if follow_links {
+            xattr::list_deref(path)?
+        } else {
+            xattr::list(path)?
+        };
         let mut xattrs = Vec::new();
-        for name in xattr::list(path)? {
+        for name in names {
             let name_cow = name.to_string_lossy();
             if is_acl_xattr(&name_cow) {
                 continue;
             }
-            let value = xattr::get(path, &name)?.unwrap_or_default();
+            let value = if follow_links {
+                xattr::get_deref(path, &name)?
+            } else {
+                xattr::get(path, &name)?
+            }
+            .unwrap_or_default();
             xattrs.push(ExtendedAttribute::new(
                 pna::XattrName::try_from(name_cow.into_owned())
                     .expect("OS xattr name ABI bounds names to <= 255 bytes"),
@@ -48,7 +61,7 @@ pub(crate) fn get_xattrs<P: AsRef<Path>>(path: P) -> io::Result<Vec<ExtendedAttr
         Ok(xattrs)
     }
     if xattr::SUPPORTED_PLATFORM {
-        inner(path.as_ref())
+        inner(path.as_ref(), follow_links)
     } else {
         log::warn!("Currently extended attribute is not supported on this platform.");
         Ok(Vec::new())
