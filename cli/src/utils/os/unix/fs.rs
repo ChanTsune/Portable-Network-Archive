@@ -18,8 +18,14 @@ pub(crate) fn chmod(path: &Path, mode: u16) -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn get_flags(path: &Path) -> io::Result<Vec<String>> {
-    let stat = nix::sys::stat::lstat(path)?;
+pub(crate) fn get_flags(path: &Path, follow_links: bool) -> io::Result<Vec<String>> {
+    use nix::sys::stat::{lstat, stat};
+
+    let stat = if follow_links {
+        stat(path)
+    } else {
+        lstat(path)
+    }?;
     let flags = stat.st_flags;
     let mut flag_names = Vec::new();
     if flags & libc::UF_NODUMP != 0 {
@@ -181,7 +187,7 @@ mod linux_flags {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) fn get_flags(path: &Path) -> io::Result<Vec<String>> {
+pub(crate) fn get_flags(path: &Path, follow_links: bool) -> io::Result<Vec<String>> {
     use linux_flags::*;
     use nix::fcntl::{OFlag, open};
     use nix::sys::stat::Mode;
@@ -189,9 +195,11 @@ pub(crate) fn get_flags(path: &Path) -> io::Result<Vec<String>> {
 
     nix::ioctl_read_bad!(fs_ioc_getflags, libc::FS_IOC_GETFLAGS, libc::c_int);
 
-    let fd = match open(path, OFlag::O_RDONLY | OFlag::O_NOFOLLOW, Mode::empty()) {
+    let mut oflag = OFlag::O_RDONLY;
+    oflag.set(OFlag::O_NOFOLLOW, !follow_links);
+    let fd = match open(path, oflag, Mode::empty()) {
         Ok(fd) => fd,
-        Err(nix::errno::Errno::ELOOP) => {
+        Err(nix::errno::Errno::ELOOP) if !follow_links => {
             // Symlinks don't support file flags on Linux
             return Ok(Vec::new());
         }
@@ -312,10 +320,14 @@ pub(crate) fn set_flags(path: &Path, flags: &[String]) -> io::Result<()> {
     target_os = "netbsd",
     target_os = "openbsd"
 ))]
-pub(crate) fn get_flags(path: &Path) -> io::Result<Vec<String>> {
-    use nix::sys::stat::lstat;
+pub(crate) fn get_flags(path: &Path, follow_links: bool) -> io::Result<Vec<String>> {
+    use nix::sys::stat::{lstat, stat};
 
-    let stat = lstat(path)?;
+    let stat = if follow_links {
+        stat(path)
+    } else {
+        lstat(path)
+    }?;
     // `st_flags` is `u32` on all of these systems, while the `UF_*`/`SF_*`
     // constants are `c_ulong` except on OpenBSD, where they are `c_uint`.
     let flags = stat.st_flags;
