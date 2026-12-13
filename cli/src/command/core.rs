@@ -1234,7 +1234,8 @@ pub(crate) fn collect_extra_chunks(
         log::warn!("Please enable `acl` feature and rebuild and install pna.");
     }
     if let FflagsStrategy::Always = keep_options.fflags_strategy {
-        match utils::fs::get_flags(path) {
+        let follow_links = !meta.file_type().is_symlink();
+        match utils::fs::get_flags(path, follow_links) {
             Ok(flags) => {
                 for flag in flags {
                     chunks.push(crate::chunk::fflag_chunk(&flag));

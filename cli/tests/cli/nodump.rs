@@ -212,4 +212,65 @@ mod platform {
 
         assert_archive_empty(archive_path);
     }
+
+    /// Precondition: A symbolic link points to a file with the nodump flag.
+    /// Action: Archive the file and link with file flag preservation under each link policy.
+    /// Expectation: Only entries stored as regular files carry the target's nodump flag.
+    #[test]
+    fn bsdtar_preserve_fflags_respects_symlink_policy() {
+        use pna::{Chunk, ChunkType, DataKind};
+
+        setup();
+        skip_unless!("nodump", is_nodump_supported());
+
+        let dir = Path::new("bsdtar_preserve_fflags");
+        let _ = fs::remove_dir_all(dir);
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("target"), "contents").unwrap();
+        set_nodump(&dir.join("target"));
+        std::os::unix::fs::symlink("target", dir.join("link")).unwrap();
+
+        let fflag = ChunkType::private(*b"ffLg").unwrap();
+        for (mode, input, kind, nodump) in [
+            ("-c", "target", DataKind::FILE, true),
+            ("-c", "link", DataKind::SYMBOLIC_LINK, false),
+            ("-cL", "link", DataKind::FILE, true),
+            ("-cH", "link", DataKind::FILE, true),
+        ] {
+            assert_cmd::cargo::cargo_bin_cmd!("pna")
+                .current_dir(dir)
+                .args([
+                    "compat",
+                    "bsdtar",
+                    mode,
+                    "--unstable",
+                    "--preserve-fflags",
+                    "--overwrite",
+                    "-f",
+                    "archive.pna",
+                    input,
+                ])
+                .assert()
+                .success();
+
+            let mut entries = Vec::new();
+            archive::for_each_entry(dir.join("archive.pna"), |entry| {
+                let has_nodump = entry
+                    .extra_chunks()
+                    .iter()
+                    .any(|chunk| chunk.ty() == fflag && chunk.data() == b"nodump");
+                entries.push((
+                    entry.header().path().to_string(),
+                    entry.header().data_kind(),
+                    has_nodump,
+                ));
+            })
+            .unwrap();
+            assert_eq!(
+                entries,
+                [(input.to_owned(), kind, nodump)],
+                "{mode} {input}"
+            );
+        }
+    }
 }

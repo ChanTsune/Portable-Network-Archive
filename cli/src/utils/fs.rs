@@ -79,7 +79,7 @@ pub(crate) fn chmod<P: AsRef<Path>>(path: P, mode: u16) -> io::Result<()> {
     inner(path.as_ref(), mode)
 }
 
-pub(crate) fn get_flags<P: AsRef<Path>>(path: P) -> io::Result<Vec<String>> {
+pub(crate) fn get_flags<P: AsRef<Path>>(path: P, follow_links: bool) -> io::Result<Vec<String>> {
     #[cfg(any(
         target_os = "macos",
         target_os = "linux",
@@ -89,8 +89,8 @@ pub(crate) fn get_flags<P: AsRef<Path>>(path: P) -> io::Result<Vec<String>> {
         target_os = "netbsd",
         target_os = "openbsd"
     ))]
-    fn inner(path: &Path) -> io::Result<Vec<String>> {
-        crate::utils::os::unix::fs::get_flags(path)
+    fn inner(path: &Path, follow_links: bool) -> io::Result<Vec<String>> {
+        crate::utils::os::unix::fs::get_flags(path, follow_links)
     }
     #[cfg(not(any(
         target_os = "macos",
@@ -101,13 +101,13 @@ pub(crate) fn get_flags<P: AsRef<Path>>(path: P) -> io::Result<Vec<String>> {
         target_os = "netbsd",
         target_os = "openbsd"
     )))]
-    fn inner(_path: &Path) -> io::Result<Vec<String>> {
+    fn inner(_path: &Path, _follow_links: bool) -> io::Result<Vec<String>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "file flags are not supported on this platform",
         ))
     }
-    inner(path.as_ref())
+    inner(path.as_ref(), follow_links)
 }
 
 pub(crate) fn set_flags<P: AsRef<Path>>(path: P, flags: &[String]) -> io::Result<()> {
