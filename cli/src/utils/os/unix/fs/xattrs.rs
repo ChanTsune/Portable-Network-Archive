@@ -1,4 +1,5 @@
 use pna::ExtendedAttribute;
+use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 
@@ -29,17 +30,25 @@ fn is_acl_xattr(name: &str) -> bool {
     }
 }
 
-pub(crate) fn get_xattrs<P: AsRef<Path>>(path: P) -> io::Result<Vec<ExtendedAttribute>> {
-    fn inner(path: &Path) -> io::Result<Vec<ExtendedAttribute>> {
+pub(crate) fn get_xattrs<P: AsRef<Path>>(
+    path: P,
+    follow_links: bool,
+) -> io::Result<Vec<ExtendedAttribute>> {
+    fn inner<'a>(
+        path: &'a Path,
+        list: impl FnOnce(&'a Path) -> io::Result<xattr::XAttrs>,
+        mut get: impl FnMut(&'a Path, OsString) -> io::Result<Option<Vec<u8>>>,
+    ) -> io::Result<Vec<ExtendedAttribute>> {
+        let raw_xattrs = list(path)?;
         let mut xattrs = Vec::new();
-        for name in xattr::list(path)? {
-            let name_cow = name.to_string_lossy();
-            if is_acl_xattr(&name_cow) {
+        for name in raw_xattrs {
+            let name_str = name.to_string_lossy().into_owned();
+            if is_acl_xattr(&name_str) {
                 continue;
             }
-            let value = xattr::get(path, &name)?.unwrap_or_default();
+            let value = get(path, name)?.unwrap_or_default();
             xattrs.push(ExtendedAttribute::new(
-                pna::XattrName::try_from(name_cow.into_owned())
+                pna::XattrName::try_from(name_str)
                     .expect("OS xattr name ABI bounds names to <= 255 bytes"),
                 pna::XattrValue::try_from(value)
                     .expect("OS xattr value ABI bounds values to << u32::MAX bytes"),
@@ -48,7 +57,12 @@ pub(crate) fn get_xattrs<P: AsRef<Path>>(path: P) -> io::Result<Vec<ExtendedAttr
         Ok(xattrs)
     }
     if xattr::SUPPORTED_PLATFORM {
-        inner(path.as_ref())
+        let path = path.as_ref();
+        if follow_links {
+            inner(path, xattr::list_deref, xattr::get_deref)
+        } else {
+            inner(path, xattr::list, xattr::get)
+        }
     } else {
         log::warn!("Currently extended attribute is not supported on this platform.");
         Ok(Vec::new())
