@@ -2,6 +2,9 @@
 
 mod slice;
 
+#[cfg(feature = "unstable-async")]
+use std::task::{Context, Poll, ready};
+
 use crate::{
     archive::{Archive, ArchiveHeader},
     chunk::{Chunk, ChunkType, RawChunk},
@@ -231,26 +234,25 @@ impl<R: futures_io::AsyncRead + Unpin> Archive<R> {
         Ok(Self::with_buffer(reader, header, buf))
     }
 
-    async fn next_raw_item_async(&mut self) -> io::Result<Option<RawEntry>> {
-        let mut chunks = Vec::new();
-        swap(&mut self.buf, &mut chunks);
+    fn poll_raw_entry(&mut self, cx: &mut Context<'_>) -> Poll<Option<io::Result<RawEntry>>> {
         let max_chunk_size = self.max_chunk_size.map_or(u32::MAX, |max| max.get());
         loop {
-            let chunk = crate::async_io::read_chunk(&mut self.inner, max_chunk_size).await?;
+            let result = ready!(
+                self.chunk_reader
+                    .poll_read(cx, &mut self.inner, max_chunk_size)
+            );
+            self.chunk_reader = crate::async_io::ChunkReader::new();
+            let chunk = result.inspect_err(|_| self.buf.clear())?;
             match chunk.ty {
                 ChunkType::FEND | ChunkType::SEND => {
-                    chunks.push(chunk);
-                    break;
+                    self.buf.push(chunk);
+                    return Poll::Ready(Some(Ok(RawEntry(std::mem::take(&mut self.buf)))));
                 }
                 ChunkType::ANXT => self.next_archive = true,
-                ChunkType::AEND => {
-                    self.buf = chunks;
-                    return Ok(None);
-                }
-                _ => chunks.push(chunk),
+                ChunkType::AEND => return Poll::Ready(None),
+                _ => self.buf.push(chunk),
             }
         }
-        Ok(Some(RawEntry(chunks)))
     }
 
     /// Reads the next entry from the archive.
@@ -264,10 +266,8 @@ impl<R: futures_io::AsyncRead + Unpin> Archive<R> {
     /// the configured size limit, or reading fails.
     #[inline]
     pub async fn read_entry_async(&mut self) -> io::Result<Option<ReadEntry>> {
-        self.next_raw_item_async()
-            .await?
-            .map(TryInto::try_into)
-            .transpose()
+        use futures_util::TryStreamExt;
+        self.entries().try_next().await
     }
 }
 
@@ -287,14 +287,8 @@ impl<R: futures_io::AsyncRead + Unpin> futures_util::Stream for RawEntries<'_, R
     type Item = io::Result<RawEntry>;
 
     #[inline]
-    fn poll_next(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        use futures_util::Future;
-        let this = self.get_mut();
-        let mut pinned = std::pin::pin!(this.0.next_raw_item_async());
-        pinned.as_mut().poll(cx).map(|it| it.transpose())
+    fn poll_next(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.get_mut().0.poll_raw_entry(cx)
     }
 }
 
@@ -366,14 +360,9 @@ impl<R: futures_io::AsyncRead + Unpin> futures_util::Stream for Entries<'_, R> {
     type Item = io::Result<ReadEntry>;
 
     #[inline]
-    fn poll_next(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        use futures_util::Future;
-        let this = self.get_mut();
-        let mut pinned = std::pin::pin!(this.reader.read_entry_async());
-        pinned.as_mut().poll(cx).map(|it| it.transpose())
+    fn poll_next(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let raw = ready!(self.get_mut().reader.poll_raw_entry(cx)).transpose()?;
+        Poll::Ready(raw.map(TryInto::try_into))
     }
 }
 
@@ -655,6 +644,73 @@ mod tests {
         assert!(reader.read_entry_async().await.unwrap().is_some());
         assert!(reader.read_entry_async().await.unwrap().is_some());
         assert!(reader.read_entry_async().await.unwrap().is_none());
+    }
+
+    #[cfg(all(feature = "unstable-async", not(target_family = "wasm")))]
+    mod streams {
+        use super::*;
+        use crate::{Metadata, WriteOptions};
+        use futures_util::{StreamExt, TryStreamExt, stream};
+        use std::io::Write;
+
+        fn archive_bytes() -> Vec<u8> {
+            let mut archive = Archive::write_header(Vec::new()).unwrap();
+            archive
+                .write_file(
+                    "hello.txt".into(),
+                    Metadata::new(),
+                    WriteOptions::store(),
+                    |w| w.write_all(b"hello"),
+                )
+                .unwrap();
+            archive.finalize().unwrap()
+        }
+
+        fn pending_reader(bytes: &[u8]) -> impl futures_io::AsyncRead + Unpin + '_ {
+            Box::pin(
+                stream::iter(bytes.chunks(1))
+                    .then(|byte| async move {
+                        tokio::task::yield_now().await;
+                        Ok::<_, io::Error>(byte)
+                    })
+                    .into_async_read(),
+            )
+        }
+
+        #[tokio::test]
+        async fn entries_resume_after_pending() {
+            let bytes = archive_bytes();
+            let mut archive = Archive::read_header_async(pending_reader(&bytes))
+                .await
+                .unwrap();
+            let mut entries = archive.entries();
+            let ReadEntry::Normal(entry) = entries.try_next().await.unwrap().unwrap() else {
+                panic!("expected a normal entry");
+            };
+            assert_eq!(entry.header().path().as_str(), "hello.txt");
+            assert_eq!(
+                io::read_to_string(entry.reader(ReadOptions::builder().build()).unwrap()).unwrap(),
+                "hello"
+            );
+            let mut end = entries.try_next();
+            assert!(futures_util::poll!(&mut end).is_pending());
+            assert!(futures_util::poll!(&mut end).is_pending());
+            assert!(archive.read_entry_async().await.unwrap().is_none());
+        }
+
+        #[tokio::test]
+        async fn raw_entries_resume_after_pending() {
+            let bytes = archive_bytes();
+            let mut archive = Archive::read_header_async(pending_reader(&bytes))
+                .await
+                .unwrap();
+            let mut entries = RawEntries(&mut archive);
+            let mut copy = Archive::write_header(Vec::new()).unwrap();
+            copy.add_entry(entries.try_next().await.unwrap().unwrap())
+                .unwrap();
+            assert_eq!(copy.finalize().unwrap(), bytes);
+            assert!(entries.try_next().await.unwrap().is_none());
+        }
     }
 
     #[cfg(feature = "unstable-async")]
