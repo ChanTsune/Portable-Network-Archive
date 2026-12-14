@@ -143,7 +143,7 @@ impl<W: Write> Archive<W> {
         let header = ArchiveHeader::new(0, 0, next_archive_number);
         let max_chunk_size = self.max_chunk_size;
         self.add_next_archive_marker()?;
-        self.finalize()?;
+        self.finalize()?.flush()?;
         let mut archive = Archive::write_header_with(writer, header)?;
         archive.max_chunk_size = max_chunk_size;
         Ok(archive)
@@ -1382,6 +1382,17 @@ mod tests {
             .read_to_end(&mut data)
             .expect("failed to read data");
         assert_eq!(&data[..], large_data);
+    }
+
+    #[test]
+    fn split_to_next_archive_reports_flush_failure() {
+        // The header and ANXT fit, but the buffered AEND does not.
+        let mut part1 = [0; include_bytes!("../../../resources/test/empty.pna").len()];
+        let archive = Archive::write_header(io::BufWriter::new(&mut part1[..])).unwrap();
+        let mut part2 = Vec::new();
+        let err = archive.split_to_next_archive(&mut part2).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::WriteZero);
+        assert!(part2.is_empty());
     }
 
     #[test]
