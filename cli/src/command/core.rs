@@ -805,7 +805,11 @@ pub(crate) fn collect_items_with_state(
                     let link_target_type = detect_symlink_target_type(entry_path, &meta)?;
                     Some((StoreAs::Symlink(link_target_type), meta))
                 } else if is_file {
-                    if let Some(linked) = hardlink_resolver.resolve(entry_path).ok().flatten() {
+                    if let Some(linked) = hardlink_resolver
+                        .resolve(entry_path, should_follow)
+                        .ok()
+                        .flatten()
+                    {
                         Some((StoreAs::Hardlink(linked), fs::metadata(entry_path)?))
                     } else {
                         Some((StoreAs::File, fs::metadata(entry_path)?))
@@ -2710,7 +2714,7 @@ mod tests {
         let filter = empty_path_filter();
         let time_filters = empty_time_filters();
         let options = default_collect_options(&filter, &time_filters);
-        let mut resolver = HardlinkResolver::new(options.follow_links);
+        let mut resolver = HardlinkResolver::default();
         let items = collect_items_from_paths([source], &options, &mut resolver).unwrap();
         assert_eq!(
             items.into_iter().map(|it| it.path).collect::<HashSet<_>>(),
@@ -2725,7 +2729,7 @@ mod tests {
         let time_filters = empty_time_filters();
         let mut options = default_collect_options(&filter, &time_filters);
         options.keep_dir = true;
-        let mut resolver = HardlinkResolver::new(options.follow_links);
+        let mut resolver = HardlinkResolver::default();
         let items = collect_items_from_paths([source], &options, &mut resolver).unwrap();
         assert_eq!(
             items.into_iter().map(|it| it.path).collect::<HashSet<_>>(),
@@ -2746,7 +2750,7 @@ mod tests {
         let time_filters = empty_time_filters();
         let mut options = default_collect_options(&filter, &time_filters);
         options.recursive = true;
-        let mut resolver = HardlinkResolver::new(options.follow_links);
+        let mut resolver = HardlinkResolver::default();
         let items = collect_items_from_paths([source], &options, &mut resolver).unwrap();
         assert_eq!(
             items.into_iter().map(|it| it.path).collect::<HashSet<_>>(),

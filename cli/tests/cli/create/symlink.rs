@@ -656,3 +656,55 @@ fn create_broken_symlink_has_unknown_fltp() {
         "missing expected entries: {expected:?}",
     );
 }
+
+/// Precondition: Hard-linked relative symlinks in separate directories resolve to different files.
+/// Action: Archive both command-line links with `-H`.
+/// Expectation: Both entries store their own target bytes, not a hard link to each other.
+#[cfg(any(unix, target_os = "wasi"))]
+#[test]
+fn follow_command_links_uses_target_identity() {
+    setup();
+    let root = Path::new("command_link_identity");
+    if root.exists() {
+        fs::remove_dir_all(root).unwrap();
+    }
+    fs::create_dir_all(root.join("a")).unwrap();
+    fs::create_dir_all(root.join("b")).unwrap();
+    fs::write(root.join("a/target"), b"alpha").unwrap();
+    fs::write(root.join("b/target"), b"bravo").unwrap();
+    pna::fs::symlink("target", root.join("a/link")).unwrap();
+    fs::hard_link(root.join("a/link"), root.join("b/link")).unwrap();
+
+    cli::Cli::try_parse_from([
+        "pna",
+        "create",
+        "--unstable",
+        "-H",
+        "-f",
+        "command_link_identity/test.pna",
+        "command_link_identity/a/link",
+        "command_link_identity/b/link",
+    ])
+    .unwrap()
+    .execute()
+    .unwrap();
+
+    let mut files = Vec::new();
+    archive::for_each_entry(root.join("test.pna"), |entry| {
+        assert_eq!(entry.header().data_kind(), pna::DataKind::FILE);
+        let reader = entry.reader(pna::ReadOptions::builder().build()).unwrap();
+        files.push((
+            entry.header().path().to_string(),
+            std::io::read_to_string(reader).unwrap(),
+        ));
+    })
+    .unwrap();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            ("command_link_identity/a/link".into(), "alpha".into()),
+            ("command_link_identity/b/link".into(), "bravo".into()),
+        ]
+    );
+}

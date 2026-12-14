@@ -427,9 +427,8 @@ mod preopen {
     }
 }
 
-#[cfg_attr(not(any(unix, windows, target_os = "wasi")), allow(unused_variables))]
+#[derive(Default)]
 pub(crate) struct HardlinkResolver {
-    follow_symlink: bool,
     #[cfg(any(unix, windows, all(target_os = "wasi", target_env = "p1")))]
     seen: HashMap<FileId, HardlinkInfo>,
     #[cfg(all(target_os = "wasi", target_env = "p2"))]
@@ -439,23 +438,14 @@ pub(crate) struct HardlinkResolver {
 }
 
 impl HardlinkResolver {
-    #[inline]
-    pub(crate) fn new(follow_symlink: bool) -> Self {
-        Self {
-            follow_symlink,
-            #[cfg(any(unix, windows, all(target_os = "wasi", target_env = "p1")))]
-            seen: HashMap::new(),
-            #[cfg(all(target_os = "wasi", target_env = "p2"))]
-            seen: Vec::new(),
-            #[cfg(not(any(unix, windows, target_os = "wasi")))]
-            seen: HashMap::new(),
-        }
-    }
-
     #[cfg(any(unix, windows, all(target_os = "wasi", target_env = "p1")))]
     #[inline]
-    pub(crate) fn resolve(&mut self, path: &Path) -> io::Result<Option<PathBuf>> {
-        let (id, nlinks) = get_file_id_and_nlinks(path, self.follow_symlink)?;
+    pub(crate) fn resolve(
+        &mut self,
+        path: &Path,
+        follow_symlink: bool,
+    ) -> io::Result<Option<PathBuf>> {
+        let (id, nlinks) = get_file_id_and_nlinks(path, follow_symlink)?;
         if 1 < nlinks {
             if let Some(info) = self.seen.get_mut(&id) {
                 info.archived_count += 1;
@@ -479,10 +469,14 @@ impl HardlinkResolver {
     /// file and compares new files against them.
     #[cfg(all(target_os = "wasi", target_env = "p2"))]
     #[inline]
-    pub(crate) fn resolve(&mut self, path: &Path) -> io::Result<Option<PathBuf>> {
+    pub(crate) fn resolve(
+        &mut self,
+        path: &Path,
+        follow_symlink: bool,
+    ) -> io::Result<Option<PathBuf>> {
         // Open once so the link count and the identity being compared both
         // come from the same resolved object.
-        let descriptor = preopen::Resolver::new().open(path, self.follow_symlink)?;
+        let descriptor = preopen::Resolver::new().open(path, follow_symlink)?;
         let nlinks = descriptor.stat().map_err(preopen::wasi_error)?.link_count;
         if nlinks <= 1 {
             return Ok(None);
@@ -506,7 +500,11 @@ impl HardlinkResolver {
 
     #[cfg(not(any(unix, windows, target_os = "wasi")))]
     #[inline]
-    pub(crate) fn resolve(&mut self, _path: &Path) -> io::Result<Option<PathBuf>> {
+    pub(crate) fn resolve(
+        &mut self,
+        _path: &Path,
+        _follow_symlink: bool,
+    ) -> io::Result<Option<PathBuf>> {
         Ok(None)
     }
 
