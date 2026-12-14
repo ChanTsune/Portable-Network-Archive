@@ -234,6 +234,65 @@ mod macos_tests {
     use super::*;
     use std::process::Command;
 
+    fn round_trip_link(mode: &str) -> std::path::PathBuf {
+        setup();
+        let dir = std::path::PathBuf::from(format!("bsdtar_mac_metadata_link_{mode}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("out")).unwrap();
+        let target = dir.join("target");
+        fs::write(&target, b"contents").unwrap();
+        xattr::set(&target, "com.example.pna", b"target").unwrap();
+        std::os::unix::fs::symlink("target", dir.join("link")).unwrap();
+
+        for (action, args) in [(mode, &["link"][..]), ("-x", &["--out-dir", "out"][..])] {
+            cargo_bin_cmd!("pna")
+                .current_dir(&dir)
+                .args([
+                    "compat",
+                    "bsdtar",
+                    action,
+                    "--unstable",
+                    "--mac-metadata",
+                    "-f",
+                    "archive.pna",
+                ])
+                .args(args)
+                .assert()
+                .success();
+        }
+        dir.join("out/link")
+    }
+
+    fn assert_followed_link(mode: &str) {
+        let path = round_trip_link(mode);
+        assert!(fs::symlink_metadata(&path).unwrap().is_file());
+        assert_eq!(fs::read(&path).unwrap(), b"contents");
+        assert_eq!(
+            xattr::get(&path, "com.example.pna").unwrap(),
+            Some(b"target".to_vec())
+        );
+    }
+
+    #[test]
+    fn mac_metadata_follows_logical_links() {
+        assert_followed_link("-cL");
+    }
+
+    #[test]
+    fn mac_metadata_follows_command_line_links() {
+        assert_followed_link("-cH");
+    }
+
+    #[test]
+    fn mac_metadata_does_not_follow_physical_links() {
+        let path = round_trip_link("-c");
+        assert_eq!(
+            fs::read_link(&path).unwrap(),
+            std::path::Path::new("target")
+        );
+        assert_eq!(xattr::get(path, "com.example.pna").unwrap(), None);
+    }
+
     /// Precondition: A file with extended attributes exists on macOS.
     /// Action: Create archive with --mac-metadata and extract it.
     /// Expectation: Extended attributes are preserved in the archive and restored on extraction.
