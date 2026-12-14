@@ -10,7 +10,7 @@ use std::{
 
 const DURATION_24_HOURS: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Precondition: An archive contains an entry created from a single file.
+/// Precondition: An archived file has another hard link on disk.
 /// Action: Run `pna experimental update --sync` naming that same file twice
 /// while it has a newer mtime than the archived entry.
 /// Expectation: No duplicate-target warning is emitted (the same path
@@ -39,6 +39,7 @@ fn update_with_duplicate_source_argument_is_idempotent() {
         .assert()
         .success();
 
+    fs::hard_link(&file, format!("{dir}/alias.txt")).unwrap();
     let threshold = SystemTime::now();
     let mut handle = fs::File::options()
         .write(true)
@@ -186,7 +187,7 @@ fn update_without_duplicate_targets_does_not_warn() {
 /// to the same archive entry name.
 /// Expectation: A warning is emitted identifying the colliding archive entry
 /// since two distinct source paths - not merely the same path repeated -
-/// collapsed onto it.
+/// collapsed onto it. The file and its distinct hard link remain extractable.
 #[test]
 fn update_with_conflicting_source_spellings_warns() {
     setup();
@@ -198,6 +199,8 @@ fn update_with_conflicting_source_spellings_warns() {
     let file_dotted = format!("./{dir}/a.txt");
     let archive_path = format!("{dir}/archive.pna");
     fs::write(&file, b"content").unwrap();
+    let alias = format!("{dir}/alias.txt");
+    fs::hard_link(&file, &alias).unwrap();
 
     cargo_bin_cmd!("pna")
         .args(["create", "-f", &archive_path, "--overwrite", &file])
@@ -212,7 +215,9 @@ fn update_with_conflicting_source_spellings_warns() {
             "update",
             "-f",
             &archive_path,
+            "--sync",
             &file,
+            &alias,
             &file_dotted,
         ])
         .assert()
@@ -220,4 +225,13 @@ fn update_with_conflicting_source_spellings_warns() {
         .stderr(predicate::str::contains(format!(
             "Multiple update sources map to the same archive entry \"{file}\": \"{file_dotted}\" is used, \"{file}\" is discarded"
         )));
+
+    let out = format!("{dir}/out");
+    cargo_bin_cmd!("pna")
+        .args(["x", "-f", &archive_path, "--out-dir", &out])
+        .assert()
+        .success();
+    assert_eq!(fs::read(format!("{out}/{file}")).unwrap(), b"updated");
+    fs::write(format!("{out}/{file}"), b"changed").unwrap();
+    assert_eq!(fs::read(format!("{out}/{alias}")).unwrap(), b"changed");
 }
