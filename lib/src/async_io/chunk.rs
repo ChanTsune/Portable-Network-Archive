@@ -62,11 +62,47 @@ impl ChunkReader {
         }
     }
 
+    pub(crate) fn consumed(&self) -> u64 {
+        let prefix = match self.field {
+            Field::Length => 0,
+            Field::Type(_) => 4,
+            Field::Data(_) => 8,
+            Field::Crc(_) => 8 + self.data.len() as u64,
+        };
+        prefix + self.filled as u64
+    }
+
+    pub(crate) fn check_limit(&self, limit: u32) -> io::Result<()> {
+        let length = match self.field {
+            Field::Length => return Ok(()),
+            Field::Type(n) => n,
+            Field::Data(_) | Field::Crc(_) => self.data.len() as u32,
+        };
+        crate::format::check_chunk_length_limit(length, limit)
+    }
+
+    pub(crate) fn finish(mut self, reader: &mut impl io::Read, limit: u32) -> io::Result<RawChunk> {
+        match self.read_with(limit, |buf| Poll::Ready(reader.read(buf))) {
+            Poll::Ready(result) => result,
+            Poll::Pending => unreachable!("synchronous reads never return Pending"),
+        }
+    }
+
     pub(crate) fn poll_read<R: AsyncRead + Unpin + ?Sized>(
         &mut self,
         cx: &mut Context<'_>,
         reader: &mut R,
         max_data_len: u32,
+    ) -> Poll<io::Result<RawChunk>> {
+        self.read_with(max_data_len, |buf| {
+            Pin::new(&mut *reader).poll_read(cx, buf)
+        })
+    }
+
+    fn read_with(
+        &mut self,
+        max_data_len: u32,
+        mut read: impl FnMut(&mut [u8]) -> Poll<io::Result<usize>>,
     ) -> Poll<io::Result<RawChunk>> {
         loop {
             let buf: &mut [u8] = match self.field {
@@ -74,7 +110,10 @@ impl ChunkReader {
                 _ => &mut self.word,
             };
             while self.filled < buf.len() {
-                let n = ready!(Pin::new(&mut *reader).poll_read(cx, &mut buf[self.filled..]))?;
+                let n = match ready!(read(&mut buf[self.filled..])) {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    result => result?,
+                };
                 if n == 0 {
                     return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
                 }

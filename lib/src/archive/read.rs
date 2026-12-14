@@ -12,8 +12,47 @@ use crate::{
 };
 use std::{
     io::{self, Read, Seek},
-    mem::swap,
+    mem,
 };
+
+/// Completed chunks may span archive parts; only a suspended read can
+/// leave the underlying reader in the middle of a chunk.
+pub(super) enum ReadContinuation {
+    Chunks(Vec<RawChunk>),
+    #[cfg(feature = "unstable-async")]
+    Reading(Box<PartialEntry>),
+}
+
+#[cfg(feature = "unstable-async")]
+pub(super) struct PartialEntry {
+    chunks: Vec<RawChunk>,
+    reader: crate::async_io::ChunkReader,
+}
+
+impl ReadContinuation {
+    fn take(&mut self) -> Self {
+        mem::replace(self, Self::Chunks(Vec::new()))
+    }
+
+    fn into_chunks(self) -> io::Result<Vec<RawChunk>> {
+        match self {
+            Self::Chunks(chunks) => Ok(chunks),
+            #[cfg(feature = "unstable-async")]
+            Self::Reading(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "incomplete chunk",
+            )),
+        }
+    }
+
+    fn check_limit(&self, _limit: u32) -> io::Result<()> {
+        match self {
+            Self::Chunks(_) => Ok(()),
+            #[cfg(feature = "unstable-async")]
+            Self::Reading(partial) => partial.reader.check_limit(_limit),
+        }
+    }
+}
 
 /// Verifies that `next` is the archive that follows `current` as its next part.
 fn verify_next_archive_number(current: &ArchiveHeader, next: &ArchiveHeader) -> io::Result<()> {
@@ -66,11 +105,21 @@ impl<R: Read> Archive<R> {
     ///
     /// Returns an error if an I/O error occurs while reading from the archive.
     fn next_raw_item(&mut self) -> io::Result<Option<RawEntry>> {
-        let mut chunks = Vec::new();
-        swap(&mut self.buf, &mut chunks);
         let max_chunk_size = self.max_chunk_size.map_or(u32::MAX, |max| max.get());
+        self.continuation.check_limit(max_chunk_size)?;
+        let (mut chunks, mut first) = match self.continuation.take() {
+            ReadContinuation::Chunks(chunks) => (chunks, None),
+            #[cfg(feature = "unstable-async")]
+            ReadContinuation::Reading(partial) => (
+                partial.chunks,
+                Some(partial.reader.finish(&mut self.inner, max_chunk_size)?),
+            ),
+        };
         loop {
-            let chunk = crate::io::read_chunk(&mut self.inner, max_chunk_size)?;
+            let chunk = match first.take() {
+                Some(chunk) => chunk,
+                None => crate::io::read_chunk(&mut self.inner, max_chunk_size)?,
+            };
             match chunk.ty {
                 ChunkType::FEND | ChunkType::SEND => {
                     chunks.push(chunk);
@@ -78,7 +127,7 @@ impl<R: Read> Archive<R> {
                 }
                 ChunkType::ANXT => self.next_archive = true,
                 ChunkType::AEND => {
-                    self.buf = chunks;
+                    self.continuation = ReadContinuation::Chunks(chunks);
                     return Ok(None);
                 }
                 _ => chunks.push(chunk),
@@ -144,7 +193,8 @@ impl<R: Read> Archive<R> {
     /// archive number does not follow this part, or reading fails.
     #[inline]
     pub fn read_next_archive<OR: Read>(self, reader: OR) -> io::Result<Archive<OR>> {
-        let mut next = Archive::<OR>::read_header_with_buffer(reader, self.buf)?;
+        let mut next =
+            Archive::<OR>::read_header_with_buffer(reader, self.continuation.into_chunks()?)?;
         next.max_chunk_size = self.max_chunk_size;
         verify_next_archive_number(&self.header, &next.header)?;
         Ok(next)
@@ -165,10 +215,10 @@ impl<R: Read> Archive<R> {
             inner,
             header,
             max_chunk_size,
-            buf,
+            continuation,
             ..
         } = self;
-        let mut next = Self::read_header_with_buffer(inner, buf)?;
+        let mut next = Self::read_header_with_buffer(inner, continuation.into_chunks()?)?;
         next.max_chunk_size = max_chunk_size;
         verify_next_archive_number(&header, &next.header)?;
         Ok(next)
@@ -236,21 +286,48 @@ impl<R: futures_io::AsyncRead + Unpin> Archive<R> {
 
     fn poll_raw_entry(&mut self, cx: &mut Context<'_>) -> Poll<Option<io::Result<RawEntry>>> {
         let max_chunk_size = self.max_chunk_size.map_or(u32::MAX, |max| max.get());
+        self.continuation.check_limit(max_chunk_size)?;
+        let (mut chunks, mut first) = match &mut self.continuation {
+            ReadContinuation::Chunks(chunks) => (mem::take(chunks), None),
+            ReadContinuation::Reading(partial) => {
+                let result = ready!(
+                    partial
+                        .reader
+                        .poll_read(cx, &mut self.inner, max_chunk_size)
+                );
+                let chunks = mem::take(&mut partial.chunks);
+                self.continuation = ReadContinuation::Chunks(Vec::new());
+                (chunks, Some(result?))
+            }
+        };
         loop {
-            let result = ready!(
-                self.chunk_reader
-                    .poll_read(cx, &mut self.inner, max_chunk_size)
-            );
-            self.chunk_reader = crate::async_io::ChunkReader::new();
-            let chunk = result.inspect_err(|_| self.buf.clear())?;
+            let chunk = if let Some(chunk) = first.take() {
+                chunk
+            } else {
+                let mut reader = crate::async_io::ChunkReader::new();
+                match reader.poll_read(cx, &mut self.inner, max_chunk_size) {
+                    Poll::Ready(result) => result?,
+                    Poll::Pending => {
+                        self.continuation = if reader.consumed() == 0 {
+                            ReadContinuation::Chunks(chunks)
+                        } else {
+                            ReadContinuation::Reading(Box::new(PartialEntry { chunks, reader }))
+                        };
+                        return Poll::Pending;
+                    }
+                }
+            };
             match chunk.ty {
                 ChunkType::FEND | ChunkType::SEND => {
-                    self.buf.push(chunk);
-                    return Poll::Ready(Some(Ok(RawEntry(std::mem::take(&mut self.buf)))));
+                    chunks.push(chunk);
+                    return Poll::Ready(Some(Ok(RawEntry(chunks))));
                 }
                 ChunkType::ANXT => self.next_archive = true,
-                ChunkType::AEND => return Poll::Ready(None),
-                _ => self.buf.push(chunk),
+                ChunkType::AEND => {
+                    self.continuation = ReadContinuation::Chunks(chunks);
+                    return Poll::Ready(None);
+                }
+                _ => chunks.push(chunk),
             }
         }
     }
@@ -258,6 +335,10 @@ impl<R: futures_io::AsyncRead + Unpin> Archive<R> {
     /// Reads the next entry from the archive.
     ///
     /// Returns `Ok(None)` at the end of the current archive part.
+    /// If cancelled, a subsequent entry read resumes the incomplete entry.
+    /// This also works with synchronous entry reads when both interfaces
+    /// share the same underlying cursor.
+    ///
     /// This API is unstable.
     ///
     /// # Errors
@@ -471,6 +552,12 @@ impl<R: Read + Seek> Archive<R> {
     /// ```
     #[inline]
     pub fn seek_to_end(&mut self) -> io::Result<()> {
+        #[cfg(feature = "unstable-async")]
+        if let ReadContinuation::Reading(partial) = &self.continuation {
+            self.inner
+                .seek_relative(-(partial.reader.consumed() as i64))?;
+        }
+        self.continuation.take();
         let consumed = loop {
             let (ty, consumed) = crate::io::skip_chunk(&mut self.inner)?;
             if ty == ChunkType::AEND {
@@ -664,6 +751,148 @@ mod tests {
                 )
                 .unwrap();
             archive.finalize().unwrap()
+        }
+
+        struct PauseAt<'a> {
+            cursor: io::Cursor<&'a [u8]>,
+            offset: usize,
+        }
+
+        impl Read for PauseAt<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.cursor.read(buf)
+            }
+        }
+
+        impl Seek for PauseAt<'_> {
+            fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+                self.cursor.seek(pos)
+            }
+        }
+
+        impl futures_io::AsyncRead for PauseAt<'_> {
+            fn poll_read(
+                mut self: std::pin::Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &mut [u8],
+            ) -> Poll<io::Result<usize>> {
+                let remaining = self.offset - self.cursor.position() as usize;
+                if remaining == 0 {
+                    self.offset = usize::MAX;
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                let len = buf.len().min(remaining);
+                Poll::Ready(self.read(&mut buf[..len]))
+            }
+        }
+
+        fn paused(bytes: &[u8], offset: usize) -> Archive<PauseAt<'_>> {
+            Archive::read_header(PauseAt {
+                cursor: io::Cursor::new(bytes),
+                offset,
+            })
+            .unwrap()
+        }
+
+        #[tokio::test]
+        async fn cancelled_reads_resume_synchronously_at_every_byte() -> io::Result<()> {
+            let bytes = archive_bytes();
+            let start = paused(&bytes, 0).inner.cursor.position() as usize;
+            let end = bytes.len() - crate::MIN_CHUNK_BYTES_SIZE;
+            for offset in start..bytes.len() {
+                let mut archive = paused(&bytes, offset);
+                if offset >= end {
+                    assert!(archive.read_entry_async().await?.is_some());
+                }
+                assert!(futures_util::poll!(archive.entries().try_next()).is_pending());
+                let mut copy = Archive::write_header(Vec::new())?;
+                if offset < end {
+                    copy.add_entry(archive.raw_entries().next().unwrap()?)?;
+                    assert_eq!(copy.finalize()?, bytes);
+                    assert!(archive.read_entry_async().await?.is_none());
+                } else {
+                    assert!(Iterator::next(&mut archive.entries()).is_none());
+                }
+                assert_eq!(archive.into_inner().cursor.position() as usize, bytes.len());
+            }
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn cancelling_a_chunk_preserves_seek_and_limit_changes() -> io::Result<()> {
+            let bytes = archive_bytes();
+            let data = bytes.windows(5).rposition(|w| w == b"hello").unwrap();
+            for offset in [data + 1, bytes.len() - 1] {
+                let mut archive = paused(&bytes, offset);
+                if offset > data + 5 {
+                    archive.read_entry_async().await?;
+                }
+                assert!(futures_util::poll!(Box::pin(archive.read_entry_async())).is_pending());
+                archive.seek_to_end()?;
+                assert_eq!(
+                    archive.into_inner().cursor.position() as usize,
+                    bytes.len() - crate::MIN_CHUNK_BYTES_SIZE
+                );
+            }
+            let mut archive = paused(&bytes, data + 1);
+            assert!(futures_util::poll!(Box::pin(archive.read_entry_async())).is_pending());
+            archive.set_max_chunk_size(1.try_into().unwrap());
+            assert_eq!(
+                Iterator::next(&mut archive.entries())
+                    .unwrap()
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(archive.inner.cursor.position() as usize, data + 1);
+            archive.set_max_chunk_size(u32::MAX.try_into().unwrap());
+            assert!(Iterator::next(&mut archive.entries()).unwrap().is_ok());
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn cancelled_split_marker_preserves_entry_across_parts() -> io::Result<()> {
+            // Split immediately before FEND, leaving the entry open across ANXT/AEND.
+            let single = archive_bytes();
+            let start = paused(&single, 0).inner.cursor.position() as usize;
+            let end = single.len() - crate::MIN_CHUNK_BYTES_SIZE;
+            let split = end - crate::MIN_CHUNK_BYTES_SIZE;
+            let mut bytes = Vec::new();
+            let first = Archive::write_header(&mut bytes)?;
+            first.inner.write_all(&single[start..split])?;
+            let mut second = first.split_to_next_archive(Vec::new())?;
+            second.inner.write_all(&single[split..end])?;
+            second.write_file(
+                "second".into(),
+                Metadata::new(),
+                WriteOptions::store(),
+                |w| w.write_all(b"world"),
+            )?;
+            let boundary = bytes.len();
+            bytes.extend(second.finalize()?);
+            for offset in boundary - 2 * crate::MIN_CHUNK_BYTES_SIZE..boundary {
+                let mut first = paused(&bytes, offset);
+                assert!(futures_util::poll!(RawEntries(&mut first).try_next()).is_pending());
+                assert!(Iterator::next(&mut first.entries()).is_none());
+                assert!(first.has_next_archive());
+                let mut second = first.read_next_archive_in_stream()?;
+                let ReadEntry::Normal(entry) = Iterator::next(&mut second.entries()).unwrap()?
+                else {
+                    panic!("normal entry expected")
+                };
+                let mut content = Vec::new();
+                entry
+                    .reader(ReadOptions::builder().build())?
+                    .read_to_end(&mut content)?;
+                assert_eq!(content, b"hello");
+                let ReadEntry::Normal(entry) = second.read_entry_async().await?.unwrap() else {
+                    panic!("normal entry expected")
+                };
+                assert_eq!(entry.header().path().as_str(), "second");
+                assert!(second.read_entry_async().await?.is_none());
+            }
+            Ok(())
         }
 
         fn pending_reader(bytes: &[u8]) -> impl futures_io::AsyncRead + Unpin + '_ {
