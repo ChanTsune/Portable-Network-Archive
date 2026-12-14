@@ -9,7 +9,7 @@ use crate::{
         core::{
             AclStrategy, ArchiveEntrySource, CollectOptions, CollectedEntry, CreateOptions,
             FflagsStrategy, KeepOptions, MacMetadataStrategy, PathFilter, PathTransformers,
-            PathnameEditor, PermissionStrategyResolver, SplitArchiveReader, StagedArchive,
+            PathnameEditor, PermissionStrategyResolver, SplitArchiveReader, StagedArchive, StoreAs,
             TimeFilterResolver, TimestampStrategyResolver, TransformContext, TransformStrategy,
             TransformStrategyKeepSolid, TransformStrategyUnSolid, Umask, XattrStrategy,
             cmp_at_stored_precision, collect_items_from_paths, collect_split_archives,
@@ -646,7 +646,7 @@ where
     // call and made archive-side matching quadratic in the number of entries.
     let mut target_files_mapping: IndexMap<EntryName, Option<(usize, CollectedEntry)>> =
         IndexMap::with_capacity(target_items.len());
-    for (idx, item) in target_items.into_iter().enumerate() {
+    for (idx, mut item) in target_items.into_iter().enumerate() {
         match target_files_mapping.entry(EntryName::from_lossy(&item.path)) {
             indexmap::map::Entry::Occupied(mut occupied) => {
                 // Matching against archive entries happens after this loop,
@@ -661,6 +661,13 @@ where
                         item.path.display(),
                         old.path.display(),
                     );
+                }
+                // Sync must retain the file data when deduplication removes its link target.
+                if sync
+                    && let StoreAs::Hardlink(target) = &item.store_as
+                    && EntryName::from_lossy(target) == *occupied.key()
+                {
+                    item.store_as = StoreAs::File;
                 }
                 occupied.insert(Some((idx, item)));
             }
