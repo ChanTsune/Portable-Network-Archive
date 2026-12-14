@@ -736,126 +736,116 @@ pub(crate) fn collect_items_with_state(
     .into_iter();
 
     while let Some(res) = iter.next() {
-        match res {
-            Ok(entry) => {
-                let entry_path = entry.path();
-                let ty = entry.file_type();
-                let depth = entry.depth();
-                let should_follow =
-                    options.follow_links || (depth == 0 && options.follow_command_links);
-                let is_dir =
-                    ty.is_dir() || (ty.is_symlink() && should_follow && entry_path.is_dir());
-                let is_file =
-                    ty.is_file() || (ty.is_symlink() && should_follow && entry_path.is_file());
-                let is_symlink = ty.is_symlink() && !should_follow;
-                // At depth 0, restore the CLI-supplied trailing separator on
-                // the root archive entry — except for symlink roots, where
-                // walkdir is iterating the bare path we passed in, so we keep
-                // its emitted path.
-                let archive_path: &Path = if depth == 0 && !is_symlink {
-                    path
-                } else {
-                    entry_path
+        let (ty, depth, entry_path, broken_link) = match res {
+            Ok(entry) => (entry.file_type(), entry.depth(), entry.into_path(), None),
+            Err(e) => {
+                let (Some(err), Some(link)) = (e.io_error(), e.path()) else {
+                    return Err(io::Error::other(e));
                 };
+                let meta = fs::symlink_metadata(link)?;
+                if !is_broken_symlink_error(&meta, err) {
+                    return Err(io::Error::other(e));
+                }
+                (meta.file_type(), e.depth(), link.to_owned(), Some(meta))
+            }
+        };
+        let should_follow = broken_link.is_none()
+            && (options.follow_links || (depth == 0 && options.follow_command_links));
+        let is_dir = ty.is_dir() || (ty.is_symlink() && should_follow && entry_path.is_dir());
+        let is_file = ty.is_file() || (ty.is_symlink() && should_follow && entry_path.is_file());
+        let is_symlink = ty.is_symlink() && !should_follow;
 
-                // Exclude (prunes descent when directory)
-                if options.filter.excluded(entry_path.to_slash_lossy()) {
+        // Exclude (prunes descent when directory)
+        if options.filter.excluded(entry_path.to_slash_lossy()) {
+            if is_dir {
+                iter.skip_current_dir();
+            }
+            continue;
+        }
+
+        if options.gitignore {
+            // Gitignore pruning before reading this dir's .gitignore
+            if ig.is_ignore(&entry_path, is_dir) {
+                if is_dir {
+                    iter.skip_current_dir();
+                }
+                continue;
+            }
+            // After confirming not ignored, load .gitignore from this directory
+            if is_dir {
+                ig.add_path(&entry_path);
+            }
+        }
+
+        if options.nodump {
+            match utils::fs::is_nodump(&entry_path) {
+                Ok(true) => {
                     if is_dir {
                         iter.skip_current_dir();
                     }
                     continue;
                 }
-
-                if options.gitignore {
-                    // Gitignore pruning before reading this dir's .gitignore
-                    if ig.is_ignore(entry_path, is_dir) {
-                        if is_dir {
-                            iter.skip_current_dir();
-                        }
-                        continue;
-                    }
-                    // After confirming not ignored, load .gitignore from this directory
-                    if is_dir {
-                        ig.add_path(entry_path);
-                    }
-                }
-
-                if options.nodump {
-                    match utils::fs::is_nodump(entry_path) {
-                        Ok(true) => {
-                            if is_dir {
-                                iter.skip_current_dir();
-                            }
-                            continue;
-                        }
-                        Ok(false) => {}
-                        Err(e) => {
-                            log::warn!(
-                                "Failed to check nodump flag for {}: {}",
-                                entry_path.display(),
-                                e
-                            );
-                        }
-                    }
-                }
-
-                // Classify entry and maybe add it to output
-                let store = if is_symlink {
-                    let meta = fs::symlink_metadata(entry_path)?;
-                    let link_target_type = detect_symlink_target_type(entry_path, &meta)?;
-                    Some((StoreAs::Symlink(link_target_type), meta))
-                } else if is_file {
-                    if let Some(linked) = hardlink_resolver
-                        .resolve(entry_path, should_follow)
-                        .ok()
-                        .flatten()
-                    {
-                        Some((StoreAs::Hardlink(linked), fs::metadata(entry_path)?))
-                    } else {
-                        Some((StoreAs::File, fs::metadata(entry_path)?))
-                    }
-                } else if is_dir {
-                    if options.keep_dir {
-                        Some((StoreAs::Dir, fs::metadata(entry_path)?))
-                    } else {
-                        None
-                    }
-                } else {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        format!("Unsupported file type: {}", entry_path.display()),
-                    ));
-                };
-
-                if let Some((store_as, metadata)) = store
-                    && options
-                        .time_filters
-                        .matches(metadata.created().ok(), metadata.modified().ok())
-                {
-                    out.push(CollectedEntry {
-                        path: archive_path.to_path_buf(),
-                        store_as,
-                        metadata,
-                    });
+                Ok(false) => {}
+                Err(e) => {
+                    log::warn!(
+                        "Failed to check nodump flag for {}: {}",
+                        entry_path.display(),
+                        e
+                    );
                 }
             }
-            Err(e) => {
-                if let Some(ioe) = e.io_error()
-                    && let Some(path) = e.path()
-                {
-                    let metadata = fs::symlink_metadata(path)?;
-                    if is_broken_symlink_error(&metadata, ioe) {
-                        let link_target_type = detect_symlink_target_type(path, &metadata)?;
-                        out.push(CollectedEntry {
-                            path: path.to_path_buf(),
-                            store_as: StoreAs::Symlink(link_target_type),
-                            metadata,
-                        });
-                        continue;
-                    }
-                }
-                return Err(io::Error::other(e));
+        }
+
+        // Classify entry and maybe add it to output
+        let store = if is_symlink {
+            let meta = match broken_link {
+                Some(meta) => meta,
+                None => fs::symlink_metadata(&entry_path)?,
+            };
+            let link_target_type = detect_symlink_target_type(&entry_path, &meta)?;
+            Some((StoreAs::Symlink(link_target_type), meta))
+        } else if is_file {
+            if let Some(linked) = hardlink_resolver
+                .resolve(&entry_path, should_follow)
+                .ok()
+                .flatten()
+            {
+                Some((StoreAs::Hardlink(linked), fs::metadata(&entry_path)?))
+            } else {
+                Some((StoreAs::File, fs::metadata(&entry_path)?))
             }
+        } else if is_dir {
+            if options.keep_dir {
+                Some((StoreAs::Dir, fs::metadata(&entry_path)?))
+            } else {
+                None
+            }
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("Unsupported file type: {}", entry_path.display()),
+            ));
+        };
+
+        if let Some((store_as, metadata)) = store
+            && options
+                .time_filters
+                .matches(metadata.created().ok(), metadata.modified().ok())
+        {
+            // At depth 0, restore the CLI-supplied trailing separator on
+            // the root archive entry — except for symlink roots, where
+            // walkdir is iterating the bare path we passed in, so we keep
+            // its emitted path.
+            let archive_path = if depth == 0 && !is_symlink {
+                path.to_path_buf()
+            } else {
+                entry_path
+            };
+            out.push(CollectedEntry {
+                path: archive_path,
+                store_as,
+                metadata,
+            });
         }
     }
     Ok(out)
