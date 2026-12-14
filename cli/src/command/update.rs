@@ -531,7 +531,7 @@ fn update_archive(args: UpdateCommand, umask: Umask) -> anyhow::Result<()> {
         filter: &filter,
         time_filters: &time_filters,
     };
-    let mut resolver = HardlinkResolver::new(collect_options.follow_links);
+    let mut resolver = HardlinkResolver::default();
     let target_items = collect_items_from_paths(&files, &collect_options, &mut resolver)?;
 
     let destination = resolve_rewrite_output(archive_path, args.output, args.overwrite)?;
