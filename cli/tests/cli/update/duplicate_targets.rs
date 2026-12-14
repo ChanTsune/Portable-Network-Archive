@@ -10,7 +10,7 @@ use std::{
 
 const DURATION_24_HOURS: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Precondition: An archive contains an entry created from a single file.
+/// Precondition: An archived file has another hard link on disk.
 /// Action: Run `pna update --sync` naming that same file twice
 /// while it has a newer mtime than the archived entry.
 /// Expectation: No duplicate-target warning is emitted (the same path
@@ -39,6 +39,7 @@ fn update_with_duplicate_source_argument_is_idempotent() {
         .assert()
         .success();
 
+    fs::hard_link(&file, format!("{dir}/alias.txt")).unwrap();
     let threshold = SystemTime::now();
     let mut handle = fs::File::options()
         .write(true)
@@ -217,4 +218,58 @@ fn update_with_conflicting_source_spellings_warns() {
         .stderr(predicate::str::contains(format!(
             "Multiple update sources map to the same archive entry \"{file}\": \"{file_dotted}\" is used, \"{file}\" is discarded"
         )));
+}
+
+/// Precondition: An archived file has another hard link on disk.
+/// Action: Run `pna update --sync` with a hard link and the file twice using
+/// different literal spellings ("dir/a.txt" and "./dir/a.txt") that resolve
+/// to the same archive entry name.
+/// Expectation: A warning is emitted identifying the colliding archive entry
+/// since two distinct source paths - not merely the same path repeated -
+/// collapsed onto it. The file and its distinct hard link remain extractable.
+#[test]
+fn sync_update_with_conflicting_hardlink_sources_preserves_data_and_links() {
+    setup();
+    let dir = "sync_update_with_conflicting_hardlink_sources_preserves_data_and_links";
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir_all(dir).unwrap();
+
+    let file = format!("{dir}/a.txt");
+    let file_dotted = format!("./{dir}/a.txt");
+    let archive_path = format!("{dir}/archive.pna");
+    fs::write(&file, b"content").unwrap();
+    let alias = format!("{dir}/alias.txt");
+    fs::hard_link(&file, &alias).unwrap();
+
+    cargo_bin_cmd!("pna")
+        .args(["create", "-f", &archive_path, "--overwrite", &file])
+        .assert()
+        .success();
+
+    fs::write(&file, b"updated").unwrap();
+
+    cargo_bin_cmd!("pna")
+        .args([
+            "update",
+            "-f",
+            &archive_path,
+            "--sync",
+            &file,
+            &alias,
+            &file_dotted,
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(format!(
+            "Multiple update sources map to the same archive entry \"{file}\": \"{file_dotted}\" is used, \"{file}\" is discarded"
+        )));
+
+    let out = format!("{dir}/out");
+    cargo_bin_cmd!("pna")
+        .args(["x", "-f", &archive_path, "--out-dir", &out])
+        .assert()
+        .success();
+    assert_eq!(fs::read(format!("{out}/{file}")).unwrap(), b"updated");
+    fs::write(format!("{out}/{file}"), b"changed").unwrap();
+    assert_eq!(fs::read(format!("{out}/{alias}")).unwrap(), b"changed");
 }
