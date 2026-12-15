@@ -32,6 +32,19 @@ impl PathnameEditor {
         }
     }
 
+    pub(crate) fn hardlink_reference(
+        &self,
+        path: &Path,
+        name: &EntryName,
+    ) -> Option<EntryReference> {
+        // GNU transforms have an independent scope for hard link targets.
+        if matches!(self.transformers, Some(PathTransformers::GnuTransforms(_))) {
+            self.edit_hardlink(path).map(|(reference, _)| reference)
+        } else {
+            Some(EntryReference::from_utf8_preserve_root(name.as_str()))
+        }
+    }
+
     pub(crate) fn edit_entry_name(&self, path: &Path) -> Option<EntryName> {
         self.edit_entry_name_str(&path.to_string_lossy())
     }

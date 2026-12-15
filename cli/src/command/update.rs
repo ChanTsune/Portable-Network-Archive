@@ -22,11 +22,11 @@ use crate::{
     utils::{VCS_FILES, fs::HardlinkResolver},
 };
 use clap::{ArgAction, ArgGroup, Parser, ValueHint, builder::ArgPredicate};
-use indexmap::IndexMap;
 use pna::prelude::SystemTimeDurationExt;
-use pna::{Archive, EntryName, KdfCostLimits, Metadata};
+use pna::{Archive, DataKind, EntryContent, EntryName, KdfCostLimits, Metadata};
 use std::{
     cmp::Ordering,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -589,6 +589,7 @@ fn update_to_writer<S: ArchiveEntrySource, W: Write>(
             create_options,
             target_items,
             sync,
+            true,
             missing_mtime,
             &mut out_archive,
             TransformStrategyUnSolid,
@@ -602,6 +603,7 @@ fn update_to_writer<S: ArchiveEntrySource, W: Write>(
             create_options,
             target_items,
             sync,
+            true,
             missing_mtime,
             &mut out_archive,
             TransformStrategyKeepSolid,
@@ -623,6 +625,7 @@ pub(crate) fn run_update_archive<Strategy, W>(
     create_options: &CreateOptions,
     target_items: Vec<CollectedEntry>,
     sync: bool,
+    reuse_unchanged_files: bool,
     missing_time: MissingTimePolicy,
     out_archive: &mut Archive<W>,
     _strategy: Strategy,
@@ -633,113 +636,123 @@ where
     Strategy: TransformStrategy,
     W: io::Write,
 {
-    let (tx, rx) = std::sync::mpsc::channel();
     let context = TransformContext::new(password, limits);
 
-    // Overlapping source arguments (e.g. a directory and a file within it)
-    // routinely collect the same path spelling twice; that case is
-    // idempotent and not worth a warning. Only warn when two *different*
-    // source paths collapse onto the same archive entry name, since one of
-    // them silently loses.
-    // The value is `Option`-wrapped so a match can be taken out in O(1) via
-    // `Option::take` (below) instead of `shift_remove`, which is O(n) per
-    // call and made archive-side matching quadratic in the number of entries.
-    let mut target_files_mapping: IndexMap<EntryName, Option<(usize, CollectedEntry)>> =
-        IndexMap::with_capacity(target_items.len());
-    for (idx, mut item) in target_items.into_iter().enumerate() {
-        match target_files_mapping.entry(EntryName::from_lossy(&item.path)) {
-            indexmap::map::Entry::Occupied(mut occupied) => {
-                // Matching against archive entries happens after this loop,
-                // so `occupied.get()` is always `Some` here; guard
-                // defensively rather than assume it.
-                if let Some((_, old)) = occupied.get()
-                    && old.path != item.path
-                {
-                    log::warn!(
-                        "Multiple update sources map to the same archive entry \"{}\": \"{}\" is used, \"{}\" is discarded",
-                        occupied.key(),
-                        item.path.display(),
-                        old.path.display(),
-                    );
-                }
-                // Sync must retain the file data when deduplication removes its link target.
-                if sync
-                    && let StoreAs::Hardlink(target) = &item.store_as
-                    && EntryName::from_lossy(target) == *occupied.key()
-                {
-                    item.store_as = StoreAs::File;
-                }
-                occupied.insert(Some((idx, item)));
+    let editor = &create_options.pathname_editor;
+    let mut by_path = HashMap::with_capacity(target_items.len());
+    let mut write = vec![true; target_items.len()];
+    let mut replaced = HashSet::new();
+    let mut selected: Vec<Option<(CollectedEntry, EntryName)>> =
+        Vec::with_capacity(target_items.len());
+    for (idx, item) in target_items.into_iter().enumerate() {
+        let original = EntryName::from_lossy(&item.path);
+        let name = editor.edit_entry_name(&item.path);
+        let unchanged_name = name
+            .as_ref()
+            .is_some_and(|name| *name == original || name.as_path() == item.path);
+        if let Some(name) = &name
+            && !unchanged_name
+        {
+            replaced.insert(name.to_string());
+        }
+        if let Some(previous) = by_path.insert(original, idx) {
+            if let Some((old, _)) = &selected[previous]
+                && old.path != item.path
+            {
+                log::warn!(
+                    "Multiple update sources map to the same archive entry \"{}\": \"{}\" is used, \"{}\" is discarded",
+                    EntryName::from_lossy(&item.path),
+                    item.path.display(),
+                    old.path.display(),
+                );
             }
-            indexmap::map::Entry::Vacant(vacant) => {
-                vacant.insert(Some((idx, item)));
+            // Only an unchanged spelling can refer to the old archive entry
+            // if the last occurrence turns out not to need an update.
+            write[previous] = false;
+            if sync || !unchanged_name {
+                selected[previous] = None;
             }
         }
+        selected.push(name.map(|name| (item, name)));
     }
 
-    rayon::in_place_scope_fifo(|s| -> anyhow::Result<()> {
-        source.for_each_read_entry(
-            |entry| {
-                Strategy::transform(out_archive, &context, entry, |entry| {
-                    let entry = entry?;
-                    if let Some((idx, item)) = target_files_mapping
-                        .get_mut(entry.header().path())
-                        .and_then(Option::take)
-                    {
-                        let need_update =
-                            is_newer_than_archive(missing_time, &item.metadata, entry.metadata());
-                        if need_update {
-                            let tx = tx.clone();
-                            s.spawn_fifo(move |_| {
-                                log::debug!("Updating: {}", item.path.display());
-                                tx.send((idx, create_entry(&item, create_options)))
-                                    .unwrap_or_else(|_| {
-                                        unreachable!("receiver is held by scope owner")
-                                    });
-                            });
-                            // `--sync` controls whether the archive is forcibly
-                            // realigned to the disk state. With sync the old
-                            // archive entry is dropped and replaced by the new
-                            // one (PNA-native semantics). Without sync the old
-                            // entry is preserved and the new one is appended,
-                            // matching bsdtar's append-only `-u` behavior
-                            // (duplicate entries are allowed; later wins on
-                            // extraction).
-                            if sync { Ok(None) } else { Ok(Some(entry)) }
-                        } else {
-                            Ok(Some(entry))
-                        }
-                    } else if sync && !exists_on_disk(entry.header().path().as_path()) {
-                        log::debug!("Removing (sync): {}", entry.header().path());
-                        Ok(None)
-                    } else {
-                        Ok(Some(entry))
+    source.for_each_read_entry(
+        |entry| {
+            Strategy::transform(out_archive, &context, entry, |entry| {
+                let entry = entry?;
+                let path = entry.header().path();
+                let Some(idx) = by_path.remove(path) else {
+                    if sync && !exists_on_disk(path.as_path()) {
+                        log::debug!("Removing (sync): {path}");
+                        return Ok(None);
                     }
-                })
-            },
-            allow_concatenated_archives,
-        )?;
+                    return Ok(Some(entry));
+                };
+                let Some((item, name)) = &selected[idx] else {
+                    return Ok(Some(entry));
+                };
+                if is_newer_than_archive(missing_time, &item.metadata, entry.metadata()) {
+                    replaced.insert(name.to_string());
+                    return Ok((!sync).then_some(entry));
+                }
 
-        // Add entries that were never matched against an archive entry above.
-        for (idx, item) in target_files_mapping.into_values().flatten() {
+                // bsdtar -u links only newly written entries. A native update
+                // can also use an unchanged operand under its stored name.
+                if !reuse_unchanged_files
+                    || !matches!(item.store_as, StoreAs::File(Some(_)))
+                    || name != path
+                    || replaced.contains(path.as_str())
+                    || !matches!(
+                        entry.header().data_kind(),
+                        DataKind::FILE | DataKind::HARD_LINK
+                    )
+                {
+                    selected[idx] = None;
+                } else if entry.header().data_kind() == DataKind::HARD_LINK
+                    && (sync || !replaced.is_empty())
+                    && let Ok(EntryContent::HardLink(target)) = entry.content(&context.read_options)
+                    && (replaced.contains(target.as_str())
+                        || (sync && !exists_on_disk(target.as_path())))
+                {
+                    // Only sync may replace an old alias that loses its target.
+                    if sync {
+                        return Ok(None);
+                    }
+                    selected[idx] = None;
+                }
+                write[idx] = false;
+                Ok(Some(entry))
+            })
+        },
+        allow_concatenated_archives,
+    )?;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    rayon::in_place_scope_fifo(|s| {
+        // A retained operand may lead only the aliases that follow it.
+        let mut targets = HashMap::new();
+        let entries = selected.into_iter().zip(write).filter_map(|(item, write)| {
+            let (mut item, name) = item?;
+            item.bind_hardlink(&name, editor, &mut targets);
+            write.then_some((item, name))
+        });
+        for (idx, (item, name)) in entries.enumerate() {
             let tx = tx.clone();
             s.spawn_fifo(move |_| {
                 log::debug!("Adding: {}", item.path.display());
-                tx.send((idx, create_entry(&item, create_options)))
+                tx.send((idx, create_entry(item, name, create_options)))
                     .unwrap_or_else(|_| unreachable!("receiver is held by scope owner"));
             });
         }
-        drop(tx);
-        Ok(())
-    })?;
+    });
+    drop(tx);
 
     for entry in ReorderByIndex::new(rx.into_iter()) {
-        if let Some(entry) = entry? {
-            if verbose {
-                eprintln!("a {}", entry.name());
-            }
-            out_archive.add_entry(entry)?;
+        let entry = entry?;
+        if verbose {
+            eprintln!("a {}", entry.name());
         }
+        out_archive.add_entry(entry)?;
     }
 
     Ok(())
@@ -846,6 +859,7 @@ mod tests {
             &options,
             Vec::new(),
             false,
+            true,
             MissingTimePolicy::default(),
             &mut output,
             TransformStrategyUnSolid,
