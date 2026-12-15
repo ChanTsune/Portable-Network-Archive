@@ -94,8 +94,8 @@ pub(crate) fn set_flags(path: &Path, flags: &[String]) -> io::Result<()> {
 #[cfg(target_os = "macos")]
 pub(crate) mod copyfile {
     use libc::{
-        COPYFILE_ACL, COPYFILE_NOFOLLOW, COPYFILE_PACK, COPYFILE_UNPACK, COPYFILE_XATTR,
-        copyfile_flags_t, copyfile_state_t,
+        COPYFILE_ACL, COPYFILE_NOFOLLOW, COPYFILE_NOFOLLOW_DST, COPYFILE_PACK, COPYFILE_UNPACK,
+        COPYFILE_XATTR, copyfile_flags_t, copyfile_state_t,
     };
     use std::{
         fs, io,
@@ -124,7 +124,7 @@ pub(crate) mod copyfile {
 
     /// Packs Mac metadata into AppleDouble format.
     /// Returns the AppleDouble data as a byte vector.
-    pub fn pack_apple_double(source_path: &Path) -> io::Result<Vec<u8>> {
+    pub fn pack_apple_double(source_path: &Path, follow_links: bool) -> io::Result<Vec<u8>> {
         // Create a temporary file for the AppleDouble output
         let temp_dir = std::env::temp_dir();
         let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -133,12 +133,16 @@ pub(crate) mod copyfile {
             let _ = fs::remove_file(path);
         });
 
-        // Pack metadata into AppleDouble format
+        let nofollow = if follow_links {
+            COPYFILE_NOFOLLOW_DST
+        } else {
+            COPYFILE_NOFOLLOW
+        };
         copyfile(
             source_path,
             &temp_file,
             std::ptr::null_mut(),
-            COPYFILE_NOFOLLOW | COPYFILE_ACL | COPYFILE_XATTR | COPYFILE_PACK,
+            nofollow | COPYFILE_ACL | COPYFILE_XATTR | COPYFILE_PACK,
         )?;
 
         // Read the AppleDouble data

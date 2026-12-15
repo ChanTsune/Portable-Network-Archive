@@ -1254,7 +1254,8 @@ pub(crate) fn collect_extra_chunks(
     // macOS metadata (AppleDouble) - packs xattrs, ACLs, resource forks via copyfile()
     #[cfg(target_os = "macos")]
     if let MacMetadataStrategy::Always = keep_options.mac_metadata_strategy {
-        match utils::os::unix::fs::copyfile::pack_apple_double(path) {
+        let follow_links = !meta.file_type().is_symlink();
+        match utils::os::unix::fs::copyfile::pack_apple_double(path, follow_links) {
             Ok(apple_double_data) => {
                 if !apple_double_data.is_empty() {
                     let len = apple_double_data.len();
