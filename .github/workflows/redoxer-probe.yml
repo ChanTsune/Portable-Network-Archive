@@ -7,54 +7,49 @@ permissions: {}
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    container: redoxos/redoxer:latest@sha256:cefda9badbe49fe2877b43b8e1a1c8653941e099a9cf3906ba4f80da17af98bf
-    env:
-      TARGET: x86_64-unknown-redox
-      RUST_BACKTRACE: '1'
-      REDOXER_QEMU_ARGS: -smp 1
-      REDOXER_QEMU_BINARY: qemu-system-x86_64
+    timeout-minutes: 25
     steps:
-      - name: Probe guest startup without PNA
+      - name: Alternate two pinned guests on one host
         shell: bash
         run: |
-          set -eu
-          ln -s /root/.redoxer "$HOME/.redoxer"
-          export PATH="/root/.redoxer/$TARGET/toolchain/bin:$PATH"
-          export RUSTUP_TOOLCHAIN="/root/.redoxer/$TARGET/toolchain"
-          qemu-system-x86_64 --version
-          redoxer --version || true
-          mkdir -p resources/test
+          set -euo pipefail
+          uname -srmo
+          lscpu | grep -E 'Model name|Architecture|Hypervisor'
+          old=redoxos/redoxer@sha256:92775198a6d56befde47138558832e9ac8b9e0c88e6ddb70e36a3be364d9197d
+          new=redoxos/redoxer@sha256:cefda9badbe49fe2877b43b8e1a1c8653941e099a9cf3906ba4f80da17af98bf
+          for image in "$old" "$new"; do
+            docker pull "$image"
+            docker image inspect --format '{{.Id}} {{.Created}}' "$image"
+            docker run --rm --entrypoint bash "$image" -ec '
+              qemu-system-x86_64 --version
+              sha256sum "$(command -v redoxer)" "$(command -v qemu-system-x86_64)"
+              find /root/.redoxer/x86_64-unknown-redox -maxdepth 2 -type f -exec sha256sum {} +
+            '
+          done
           log=$(mktemp)
-          startup_fault() {
-            grep -qF '## preparing environment ##' "$1" &&
-              grep -qF 'NAME /usr/bin/env,' "$1" &&
-              grep -qF '"/usr/lib/run_redoxer.ion" failed with signal: 11 (SIGSEGV)' "$1" &&
-              ! grep -qF '## running redoxer ##' "$1"
-          }
-          faults=0
-          failures=0
-          for trial in {1..12}; do
-            for attempt in 1 2; do
+          for pair in {1..26}; do
+            if (( SECONDS > 1300 )); then break; fi
+            order=(old new)
+            if (( pair % 2 == 0 )); then order=(new old); fi
+            for label in "${order[@]}"; do
               start=$SECONDS
               status=0
-              timeout -k 5s 40s redoxer exec --folder "$PWD/:$PWD/" --folder "$PWD/resources/test/:/root" -- echo PROBE_OK >"$log" 2>&1 || status=$?
-              echo "$(date -u +%FT%TZ) trial=$trial attempt=$attempt elapsed=$((SECONDS-start)) status=$status"
-              grep -E '## (preparing environment|running redoxer|redoxer \()|NAME /usr/bin/env,|failed with signal:|PROBE_OK|Page fault:|qemu-system-x86_64' "$log" || true
-              if [[ $status == 0 ]] && grep -qF '## redoxer (success) ##' "$log" && grep -q '^PROBE_OK' "$log"; then
-                break
-              fi
-              if startup_fault "$log"; then
-                faults=$((faults+1))
-                echo "startup fault trial=$trial attempt=$attempt"
-                if [[ $attempt == 1 ]]; then continue; fi
+              docker run --rm --entrypoint bash -w /probe -e TARGET=x86_64-unknown-redox -e RUST_BACKTRACE=1 -e REDOXER_QEMU_ARGS="-smp 1" -e REDOXER_QEMU_BINARY=qemu-system-x86_64 "${!label}" -ec '
+                export PATH="/root/.redoxer/$TARGET/toolchain/bin:$PATH"
+                export RUSTUP_TOOLCHAIN="/root/.redoxer/$TARGET/toolchain"
+                mkdir -p resources/test
+                exec timeout -k 5s 40s redoxer exec --folder "$PWD/:$PWD/" --folder "$PWD/resources/test/:/root" -- echo PROBE_OK
+              ' >"$log" 2>&1 || status=$?
+              result=other
+              if [[ $status == 0 ]] && grep -q "^PROBE_OK" "$log" && grep -qF "## redoxer (success) ##" "$log"; then
+                result=ok
+              elif grep -qF "## preparing environment ##" "$log" && grep -qF "NAME /usr/bin/env," "$log" && grep -qF '"/usr/lib/run_redoxer.ion" failed with signal: 11 (SIGSEGV)' "$log" && ! grep -qF "## running redoxer ##" "$log"; then
+                result=guest_fault
               else
                 tail -12 "$log"
               fi
-              failures=$((failures+1))
-              break
+              echo "pair=$pair image=$label result=$result status=$status elapsed=$((SECONDS-start))"
+              grep -E '## (preparing environment|running redoxer|redoxer \()|NAME /usr/bin/env,|failed with signal:|^PROBE_OK|Page fault:|qemu-system-x86_64' "$log" || true
+              if [[ $result == other ]]; then exit 1; fi
             done
-            if [[ $trial == 2 && $failures == 2 && $faults == 0 ]]; then exit 1; fi
           done
-          echo "12 initial starts; startup faults including retries=$faults; failed trials=$failures"
-          test "$failures" -eq 0
