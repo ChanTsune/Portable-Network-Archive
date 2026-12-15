@@ -9,41 +9,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Trace libgcc, then disable library backtraces independently of panic handling
+      - name: Verify static Redox unwind registration with a single CRT object change
         shell: bash
         run: |
           set -euo pipefail
           export old=redoxos/redoxer@sha256:92775198a6d56befde47138558832e9ac8b9e0c88e6ddb70e36a3be364d9197d
           export new=redoxos/redoxer@sha256:cefda9badbe49fe2877b43b8e1a1c8653941e099a9cf3906ba4f80da17af98bf
-          mkdir probe probe/empty probe/overlay
+          mkdir probe probe/empty
           cd probe
           cat > probe.rs <<'RS'
-          #[repr(C)]
-          struct Context { _private: [u8; 0] }
-          unsafe extern "C" {
-              fn _Unwind_Backtrace(callback: extern "C" fn(*mut Context, *mut u8) -> i32, arg: *mut u8) -> i32;
-              fn _Unwind_GetIP(ctx: *mut Context) -> usize;
-          }
-          extern "C" fn show(ctx: *mut Context, _arg: *mut u8) -> i32 {
-              eprintln!("ip={:#x}", unsafe { _Unwind_GetIP(ctx) });
-              0
-          }
           fn main() {
               let mode = std::env::args().nth(1).unwrap();
               eprintln!("CONTROL {} unwind={} OK", mode, cfg!(panic = "unwind"));
               match mode.as_str() {
                   "exit" => std::process::exit(17),
-                  "trace" => {
-                      eprintln!("start libgcc unwind");
-                      let result = unsafe { _Unwind_Backtrace(show, std::ptr::null_mut()) };
-                      eprintln!("end libgcc unwind rc={result}");
-                  }
-                  "force" => {
-                      eprintln!("start rust backtrace");
-                      let bt = std::backtrace::Backtrace::force_capture();
-                      eprintln!("captured {:?}", bt.status());
-                      eprintln!("result {bt}");
-                  }
                   "catch" => {
                       std::panic::set_hook(Box::new(|_| eprintln!("in hook")));
                       assert!(std::panic::catch_unwind(|| panic!("expected")).is_err());
@@ -55,16 +34,6 @@ jobs:
           #[test] fn a_normal() { eprintln!("NORMAL TEST OK"); }
           #[test] #[should_panic] fn b_expected() { panic!("expected"); }
           RS
-          cat > trace.c <<'C'
-          #include <stdio.h>
-          #include <stdint.h>
-          #include <stdlib.h>
-          void __real_abort(void) __attribute__((noreturn));
-          void __wrap_abort(void) {
-              fprintf(stderr, "caller of abort %p offset relative to wrapper %ld\n", __builtin_return_address(0), (long)((intptr_t)__builtin_return_address(0) - (intptr_t)&__wrap_abort));
-              __real_abort();
-          }
-          C
           for cc in old new; do
             docker pull "${!cc}" | tail -3
             docker run --rm --entrypoint bash --mount "type=bind,src=$PWD,dst=/probe" -w /probe "${!cc}" -ec '
@@ -73,52 +42,55 @@ jobs:
               export RUSTUP_TOOLCHAIN="/root/.redoxer/$target/toolchain"
               rustc -vV
               rustc --target "$target" --print cfg
-              mkdir -p /tmp/guest
-              tar -xf /root/.redoxer/$target/base.tar -C /tmp/guest
-              cp /tmp/guest/usr/bin/redoxerd "redoxerd-$1"
-              sed "/^redoxerd$/i export RUST_LIB_BACKTRACE=0\necho LIBRARY_BACKTRACE_DISABLED" /tmp/guest/usr/lib/run_redoxer.ion > overlay/run_redoxer.ion
-              cat overlay/run_redoxer.ion
-              x86_64-unknown-redox-gcc -g -O0 -c trace.c -o trace.o
-              for what in test main; do
+              gcc=x86_64-unknown-redox-gcc
+              "$gcc" -dumpspecs | grep -A1 -E "^\*startfile:|^\*link:" || true
+              "$gcc" -static -### probe.c 2>&1 || true
+              mkdir -p /tmp/static
+              for crt in crtbegin.o crtbeginT.o crtbeginS.o libgcc_eh.a; do
+                file=$("$gcc" -print-file-name="$crt")
+                echo "$crt: $file"
+                if [[ -f $file ]]; then
+                  sha256sum "$file"
+                  x86_64-unknown-redox-nm "$file" | grep -E "register_frame|EH_FRAME_BEGIN|dl_iterate_phdr|_Unwind_Find_FDE" || true
+                fi
+              done
+              t=$("$gcc" -print-file-name=crtbeginT.o)
+              if [[ -f $t ]]; then ln -sf "$t" /tmp/static/crtbegin.o; fi
+              for flavor in default header static; do
                 args=()
-                if [[ $what == test ]]; then args+=(--test); fi
-                rustc --edition=2021 --target "$target" -C linker=x86_64-unknown-redox-gcc -g -C link-arg=trace.o -C link-arg=-Wl,--wrap=abort -C link-arg=-Wl,-Map="$what-$1.map" "${args[@]}" probe.rs -o "$what-$1"
+                if [[ $flavor == header ]]; then args+=(-C link-arg=-Wl,--eh-frame-hdr); fi
+                if [[ $flavor == static ]]; then
+                  if [[ ! -f /tmp/static/crtbegin.o ]]; then continue; fi
+                  args+=(-C link-arg=-B/tmp/static/)
+                fi
+                name=test-$1-$flavor
+                rustc --edition=2021 --target "$target" -C linker="$gcc" -g --test "${args[@]}" -C link-arg=-Wl,-Map="$name.map" probe.rs -o "$name"
+                grep -E "LOAD .*crtbegin" "$name.map"
               done
               ls -l /root/.redoxer/$target/
               x86_64-unknown-redox-gcc -v
             ' _ "$cc"
-            file "redoxerd-$cc"
-            objdump -d "redoxerd-$cc" | grep -E -B6 -A3 '4019bd:|4019c2:|423858:|40e764:|40e9dc:|40044c:|4079df:|406cb5:|4079f1:|413eb6:|40786d:|4452d2:|4059e1:|4059d0:' || true
-            mv "redoxerd-$cc" ../
-            for bin in test-$cc main-$cc; do
-              file "$bin"; sha256sum "$bin"
-              grep -E "_Unwind_RaiseException|_Unwind_Backtrace|\(__.*unwind|unwind-dw2|\(unwind" "$bin.map" | head -30 || true
-              objdump -d "$bin" | grep -B2 -E "call.*<__wrap_abort>" | tail -120 || true
-              nm -n "$bin" | grep -E "abort|Unwind_Backtrace|Unwind_RaiseException" | head -50 || true
+            for bin in test-"$cc"-*; do
+              [[ $bin != *.map ]] || continue
+              echo "BIN $bin"
+              readelf -l "$bin" | grep GNU_EH_FRAME || true
+              readelf -S "$bin" | grep eh_frame || true
+              nm "$bin" | grep -E "register_frame|EH_FRAME_BEGIN|dl_iterate_phdr|_Unwind_Find_FDE" || true
               mv "$bin.map" ../
+              file "$bin"; sha256sum "$bin"
               readelf -d "$bin" | grep NEEDED || true
               nm -C "$bin" | grep -E 'panic_unwind|_Unwind_(Raise|Resume)|rust_eh_personality| rust_begin_unwind|abort$' | head -30 || true
             done
           done
-          for spec in 'old old trace' 'new old trace' 'new old force' 'new old catch' 'new new exit' 'new new test' 'new new force'; do
+          for spec in 'new old default' 'new old static' 'new old header' 'new new static' 'old new default'; do
             read -r cc guest mode <<< "$spec"
-            case "$mode" in
-              test) set -- "/probe/test-$cc" --test-threads=1 --nocapture ;;
-              *) set -- "/probe/main-$cc" "$mode" ;;
-            esac
+            if [[ ! -f test-$cc-$mode ]]; then echo "Missing $cc $mode"; continue; fi
+            set -- "/probe/test-$cc-$mode" --test-threads=1 --nocapture
             echo "START cc=$cc guest=$guest mode=$mode"
             status=0
             docker run --rm --entrypoint bash --mount "type=bind,src=$PWD,dst=/probe,readonly" -w /probe -e REDOXER_QEMU_ARGS="-smp 1" -e REDOXER_QEMU_BINARY=qemu-system-x86_64 "${!guest}" -ec '
-                exec timeout -k 5s 35s redoxer exec --folder "$PWD/:$PWD/" --folder "$PWD/empty/:/root" --folder "$PWD/overlay/:/usr/lib" -- "$@"
+                exec timeout -k 5s 38s redoxer exec --folder "$PWD/:$PWD/" --folder "$PWD/empty/:/root" -- "$@"
             ' _ "$@" > ../log 2>&1 || status=$?
-            offset=$(sed -nE 's/.*offset relative to wrapper (-?[0-9]+).*/\1/p' ../log | head -1)
-            if [[ -n $offset ]]; then
-              bin=${1##*/}
-              address=$(nm -n "$bin" | awk '$3 == "__wrap_abort" {print $1}')
-              printf -v retpc "0x%x" "$((16#$address + offset - 1))"
-              echo "pc at abort call $retpc"
-              addr2line -e "$bin" -afCi "$retpc"
-            fi
-            sed -E 's/\x1b\[[0-9;?]*[[:alpha:]]//g' ../log | tail -180
+            sed -E 's/\x1b\[[0-9;?]*[[:alpha:]]//g' ../log | tail -190
             echo "RESULT cc=$cc guest=$guest mode=$mode status=$status"
           done
