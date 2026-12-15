@@ -7,90 +7,71 @@ permissions: {}
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 23
     steps:
-      - name: Verify static Redox unwind registration with a single CRT object change
+      - name: Test static frame availability and original PNA test on stock December guest
         shell: bash
         run: |
           set -euo pipefail
-          export old=redoxos/redoxer@sha256:92775198a6d56befde47138558832e9ac8b9e0c88e6ddb70e36a3be364d9197d
-          export new=redoxos/redoxer@sha256:cefda9badbe49fe2877b43b8e1a1c8653941e099a9cf3906ba4f80da17af98bf
-          mkdir probe probe/empty
-          cd probe
-          cat > probe.rs <<'RS'
-          fn main() {
-              let mode = std::env::args().nth(1).unwrap();
-              eprintln!("CONTROL {} unwind={} OK", mode, cfg!(panic = "unwind"));
-              match mode.as_str() {
-                  "exit" => std::process::exit(17),
-                  "catch" => {
-                      std::panic::set_hook(Box::new(|_| eprintln!("in hook")));
-                      assert!(std::panic::catch_unwind(|| panic!("expected")).is_err());
-                      eprintln!("CAUGHT");
-                  }
-                  _ => unreachable!()
-              }
+          new=redoxos/redoxer@sha256:cefda9badbe49fe2877b43b8e1a1c8653941e099a9cf3906ba4f80da17af98bf
+          mkdir source
+          curl --fail --silent --show-error --location 'https://api.github.com/repos/ChanTsune/Portable-Network-Archive/tarball/b15bef4eec236a6f7a11d652f83987f0d7c17fec' | tar -xz -C source --strip-components=1
+          cd source
+          docker pull "$new"
+          cat > fde.rs <<'RS'
+          use std::ffi::{c_int,c_void};
+          unsafe extern "C" {
+              fn dl_iterate_phdr(callback: extern "C" fn(*mut c_void,usize,*mut usize)->c_int, data:*mut usize)->c_int;
+              fn _Unwind_Find_FDE(pc:*const c_void,bases:*mut [usize;3])->*const c_void;
+              fn _Unwind_Backtrace();
           }
-          #[test] fn a_normal() { eprintln!("NORMAL TEST OK"); }
-          #[test] #[should_panic] fn b_expected() { panic!("expected"); }
+          extern "C" fn count(_: *mut c_void, _: usize, num:*mut usize) -> c_int {
+              unsafe { *num+=1 };
+              0
+          }
+          fn main() {
+              let mut num = 0;
+              let mut bases = [0;3];
+              let status = unsafe {dl_iterate_phdr(count, &mut num)};
+              eprintln!("PHDR result={status} callbacks={num}");
+              let pc = _Unwind_Backtrace as *const c_void;
+              let info=unsafe{_Unwind_Find_FDE(pc, &mut bases)};
+              eprintln!("FDE for _Unwind_Backtrace at {pc:p}: {info:p}");
+          }
           RS
-          for cc in old new; do
-            docker pull "${!cc}" | tail -3
-            docker run --rm --entrypoint bash --mount "type=bind,src=$PWD,dst=/probe" -w /probe "${!cc}" -ec '
-              target=x86_64-unknown-redox
-              export PATH="/root/.redoxer/$target/toolchain/bin:$PATH"
-              export RUSTUP_TOOLCHAIN="/root/.redoxer/$target/toolchain"
-              rustc -vV
-              rustc --target "$target" --print cfg
-              gcc=x86_64-unknown-redox-gcc
-              "$gcc" -dumpspecs | grep -A1 -E "^\*startfile:|^\*link:" || true
-              "$gcc" -static -### probe.c 2>&1 || true
-              mkdir -p /tmp/static
-              for crt in crtbegin.o crtbeginT.o crtbeginS.o libgcc_eh.a; do
-                file=$("$gcc" -print-file-name="$crt")
-                echo "$crt: $file"
-                if [[ -f $file ]]; then
-                  sha256sum "$file"
-                  x86_64-unknown-redox-nm "$file" | grep -E "register_frame|EH_FRAME_BEGIN|dl_iterate_phdr|_Unwind_Find_FDE" || true
-                fi
-              done
-              t=$("$gcc" -print-file-name=crtbeginT.o)
-              if [[ -f $t ]]; then ln -sf "$t" /tmp/static/crtbegin.o; fi
-              for flavor in default header static; do
-                args=()
-                if [[ $flavor == header ]]; then args+=(-C link-arg=-Wl,--eh-frame-hdr); fi
-                if [[ $flavor == static ]]; then
-                  if [[ ! -f /tmp/static/crtbegin.o ]]; then continue; fi
-                  args+=(-C link-arg=-B/tmp/static/)
-                fi
-                name=test-$1-$flavor
-                rustc --edition=2021 --target "$target" -C linker="$gcc" -g --test "${args[@]}" -C link-arg=-Wl,-Map="$name.map" probe.rs -o "$name"
-                grep -E "LOAD .*crtbegin" "$name.map"
-              done
-              ls -l /root/.redoxer/$target/
-              x86_64-unknown-redox-gcc -v
-            ' _ "$cc"
-            for bin in test-"$cc"-*; do
-              [[ $bin != *.map ]] || continue
-              echo "BIN $bin"
-              readelf -l "$bin" | grep GNU_EH_FRAME || true
-              readelf -S "$bin" | grep eh_frame || true
-              nm "$bin" | grep -E "register_frame|EH_FRAME_BEGIN|dl_iterate_phdr|_Unwind_Find_FDE" || true
-              mv "$bin.map" ../
-              file "$bin"; sha256sum "$bin"
-              readelf -d "$bin" | grep NEEDED || true
-              nm -C "$bin" | grep -E 'panic_unwind|_Unwind_(Raise|Resume)|rust_eh_personality| rust_begin_unwind|abort$' | head -30 || true
-            done
-          done
-          for spec in 'new old default' 'new old static' 'new old header' 'new new static' 'old new default'; do
-            read -r cc guest mode <<< "$spec"
-            if [[ ! -f test-$cc-$mode ]]; then echo "Missing $cc $mode"; continue; fi
-            set -- "/probe/test-$cc-$mode" --test-threads=1 --nocapture
-            echo "START cc=$cc guest=$guest mode=$mode"
+          docker run --rm --entrypoint bash --mount "type=bind,src=$PWD,dst=/probe" -w /probe "$new" -ec '
+            TARGET=x86_64-unknown-redox
+            export PATH="/root/.redoxer/$TARGET/toolchain/bin:$PATH"
+            export RUSTUP_TOOLCHAIN="/root/.redoxer/$TARGET/toolchain"
+            export AR_x86_64_unknown_redox=x86_64-unknown-redox-ar
+            export CC_x86_64_unknown_redox=x86_64-unknown-redox-gcc
+            export CARGO_TARGET_X86_64_UNKNOWN_REDOX_LINKER=x86_64-unknown-redox-gcc
+            mkdir -p /tmp/static
+            ln -s "$(x86_64-unknown-redox-gcc -print-file-name=crtbeginT.o)" /tmp/static/crtbegin.o
+            rustc -C linker=x86_64-unknown-redox-gcc --target "$TARGET" --edition=2021 -g fde.rs -o fde-default
+            rustc -C linker=x86_64-unknown-redox-gcc --target "$TARGET" --edition=2021 -g -C link-arg=-B/tmp/static/ fde.rs -o fde-static
+            export CARGO_TARGET_X86_64_UNKNOWN_REDOX_RUSTFLAGS="-C link-arg=-B/tmp/static/"
+            cargo test -p libpna -p pna -p portable-network-archive --lib --locked --target "$TARGET" --no-run --message-format=json > build.json
+          '
+          binary=$(jq -rs '[.[]|select(.reason=="compiler-artifact" and .target.name=="libpna" and .profile.test and .executable != null)] | last | .executable' build.json)
+          cp "${binary#/probe/}" probe-libpna
+          sha256sum probe-libpna
+          mkdir -p resources/test
+          log=$(mktemp)
+          nm probe-libpna | grep __EH_FRAME_BEGIN__
+          for case_name in fde-default fde-static original; do
+            case "$case_name" in
+              original) set -- /probe/probe-libpna --exact entry::options::tests::build_without_password_panics --test-threads=1 ;;
+              *) set -- /probe/"$case_name" ;;
+            esac
             status=0
-            docker run --rm --entrypoint bash --mount "type=bind,src=$PWD,dst=/probe,readonly" -w /probe -e REDOXER_QEMU_ARGS="-smp 1" -e REDOXER_QEMU_BINARY=qemu-system-x86_64 "${!guest}" -ec '
-                exec timeout -k 5s 38s redoxer exec --folder "$PWD/:$PWD/" --folder "$PWD/empty/:/root" -- "$@"
-            ' _ "$@" > ../log 2>&1 || status=$?
-            sed -E 's/\x1b\[[0-9;?]*[[:alpha:]]//g' ../log | tail -190
-            echo "RESULT cc=$cc guest=$guest mode=$mode status=$status"
+            docker run --rm --entrypoint bash --mount "type=bind,src=$PWD,dst=/probe,readonly" -w /probe -e REDOXER_QEMU_ARGS="-smp 1" -e REDOXER_QEMU_BINARY=qemu-system-x86_64 -e RUST_BACKTRACE=1 "$new" -ec '
+              exec timeout -k 5s 65s redoxer exec --folder "$PWD/:$PWD/" --folder "$PWD/resources/test/:/root" -- "$@"
+            ' _ "$@" >"$log" 2>&1 || status=$?
+            echo "RESULT guest=new case=$case_name status=$status"
+            grep -E "PHDR result|FDE for|preparing environment|running redoxer|redoxer \(|SIGILL|SIGSEGV|/usr/bin/env|Abort|^test |^running [0-9]|redoxerd:" "$log" || tail -30 "$log"
+            if [[ "$case_name" == original ]]; then
+              test "$status" = 0
+              grep -F 'test result: ok. 1 passed;' "$log"
+            fi
           done
