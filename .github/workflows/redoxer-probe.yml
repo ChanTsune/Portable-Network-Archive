@@ -15,7 +15,7 @@ jobs:
           set -euo pipefail
           export old=redoxos/redoxer@sha256:92775198a6d56befde47138558832e9ac8b9e0c88e6ddb70e36a3be364d9197d
           export new=redoxos/redoxer@sha256:cefda9badbe49fe2877b43b8e1a1c8653941e099a9cf3906ba4f80da17af98bf
-          mkdir probe
+          mkdir probe probe/empty
           cd probe
           cat > probe.rs <<'RS'
           fn main() {
@@ -65,8 +65,8 @@ jobs:
             echo "START cc=$cc guest=$guest mode=$mode"
             status=0
             docker run --rm --entrypoint bash --mount "type=bind,src=$PWD,dst=/probe,readonly" -w /probe -e REDOXER_QEMU_ARGS="-smp 1" -e REDOXER_QEMU_BINARY=qemu-system-x86_64 "${!guest}" -ec '
-                exec timeout -k 5s 38s redoxer exec --folder "$PWD/:$PWD/" -- "$@"
+                exec timeout -k 5s 38s redoxer exec --folder "$PWD/:$PWD/" --folder "$PWD/empty/:/root" -- "$@"
             ' _ "$@" > ../log 2>&1 || status=$?
-            sed -E 's/\x1b\[[0-9;?]*[[:alpha:]]//g' ../log | tail -60
+            sed -E 's/\x1b\[[0-9;?]*[[:alpha:]]//g' ../log | tail -190
             echo "RESULT cc=$cc guest=$guest mode=$mode status=$status"
           done
