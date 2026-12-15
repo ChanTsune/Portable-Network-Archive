@@ -1,7 +1,8 @@
+use pna::{EntryName, EntryReference};
 #[cfg(not(all(target_os = "wasi", target_env = "p2")))]
 use std::collections::HashMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
@@ -23,7 +24,7 @@ struct FileId(u64, u64); // (device, inode)
 #[cfg(any(unix, windows, target_os = "wasi"))]
 #[derive(Debug, Clone)]
 struct HardlinkInfo {
-    first_path: PathBuf,
+    first_path: EntryReference,
     expected_nlinks: u64,
     archived_count: u64,
 }
@@ -435,7 +436,7 @@ pub(crate) struct HardlinkResolver {
     #[cfg(all(target_os = "wasi", target_env = "p2"))]
     seen: Vec<(wasi::filesystem::types::Descriptor, HardlinkInfo)>,
     #[cfg(not(any(unix, windows, target_os = "wasi")))]
-    seen: HashMap<FileId, PathBuf>,
+    seen: HashMap<FileId, EntryReference>,
 }
 
 impl HardlinkResolver {
@@ -454,7 +455,11 @@ impl HardlinkResolver {
 
     #[cfg(any(unix, windows, all(target_os = "wasi", target_env = "p1")))]
     #[inline]
-    pub(crate) fn resolve(&mut self, path: &Path) -> io::Result<Option<PathBuf>> {
+    pub(crate) fn resolve(
+        &mut self,
+        path: &Path,
+        name: &EntryName,
+    ) -> io::Result<Option<EntryReference>> {
         let (id, nlinks) = get_file_id_and_nlinks(path, self.follow_symlink)?;
         if 1 < nlinks {
             if let Some(info) = self.seen.get_mut(&id) {
@@ -464,7 +469,7 @@ impl HardlinkResolver {
             self.seen.insert(
                 id,
                 HardlinkInfo {
-                    first_path: path.to_path_buf(),
+                    first_path: EntryReference::from_utf8_preserve_root(name.as_str()),
                     expected_nlinks: nlinks,
                     archived_count: 1,
                 },
@@ -479,7 +484,11 @@ impl HardlinkResolver {
     /// file and compares new files against them.
     #[cfg(all(target_os = "wasi", target_env = "p2"))]
     #[inline]
-    pub(crate) fn resolve(&mut self, path: &Path) -> io::Result<Option<PathBuf>> {
+    pub(crate) fn resolve(
+        &mut self,
+        path: &Path,
+        name: &EntryName,
+    ) -> io::Result<Option<EntryReference>> {
         // Open once so the link count and the identity being compared both
         // come from the same resolved object.
         let descriptor = preopen::Resolver::new().open(path, self.follow_symlink)?;
@@ -496,7 +505,7 @@ impl HardlinkResolver {
         self.seen.push((
             descriptor,
             HardlinkInfo {
-                first_path: path.to_path_buf(),
+                first_path: EntryReference::from_utf8_preserve_root(name.as_str()),
                 expected_nlinks: nlinks,
                 archived_count: 1,
             },
@@ -506,7 +515,11 @@ impl HardlinkResolver {
 
     #[cfg(not(any(unix, windows, target_os = "wasi")))]
     #[inline]
-    pub(crate) fn resolve(&mut self, _path: &Path) -> io::Result<Option<PathBuf>> {
+    pub(crate) fn resolve(
+        &mut self,
+        _path: &Path,
+        _name: &EntryName,
+    ) -> io::Result<Option<EntryReference>> {
         Ok(None)
     }
 

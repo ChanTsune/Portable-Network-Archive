@@ -22,11 +22,12 @@ use crate::{
     utils::{VCS_FILES, fs::HardlinkResolver},
 };
 use clap::{ArgAction, ArgGroup, Parser, ValueHint, builder::ArgPredicate};
-use indexmap::IndexMap;
+
 use pna::prelude::SystemTimeDurationExt;
-use pna::{Archive, EntryName, Metadata};
+use pna::{Archive, DataKind, EntryName, Metadata};
 use std::{
     cmp::Ordering,
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -531,8 +532,8 @@ fn update_archive(args: UpdateCommand, umask: Umask) -> anyhow::Result<()> {
         filter: &filter,
         time_filters: &time_filters,
     };
-    let mut resolver = HardlinkResolver::new(collect_options.follow_links);
-    let target_items = collect_items_from_paths(&files, &collect_options, &mut resolver)?;
+    let target_items = collect_items_from_paths(&files, &collect_options)?;
+    let resolver = HardlinkResolver::new(collect_options.follow_links);
 
     let destination = resolve_rewrite_output(archive_path, args.output, args.overwrite)?;
     let mut staged = StagedArchive::new(destination.path, umask, destination.overwrite)?;
@@ -545,6 +546,7 @@ fn update_archive(args: UpdateCommand, umask: Umask) -> anyhow::Result<()> {
             password,
             &create_options,
             target_items,
+            resolver,
             sync,
             missing_mtime,
             &mut out_archive,
@@ -557,6 +559,7 @@ fn update_archive(args: UpdateCommand, umask: Umask) -> anyhow::Result<()> {
             password,
             &create_options,
             target_items,
+            resolver,
             sync,
             missing_mtime,
             &mut out_archive,
@@ -579,6 +582,7 @@ pub(crate) fn run_update_archive<Strategy, W>(
     password: Option<&[u8]>,
     create_options: &CreateOptions,
     target_items: Vec<CollectedEntry>,
+    mut resolver: HardlinkResolver,
     sync: bool,
     missing_time: MissingTimePolicy,
     out_archive: &mut Archive<W>,
@@ -590,106 +594,94 @@ where
     Strategy: TransformStrategy,
     W: io::Write,
 {
-    let (tx, rx) = std::sync::mpsc::channel();
     let context = TransformContext::new(password);
 
-    // Overlapping source arguments (e.g. a directory and a file within it)
-    // routinely collect the same path spelling twice; that case is
-    // idempotent and not worth a warning. Only warn when two *different*
-    // source paths collapse onto the same archive entry name, since one of
-    // them silently loses.
-    // The value is `Option`-wrapped so a match can be taken out in O(1) via
-    // `Option::take` (below) instead of `shift_remove`, which is O(n) per
-    // call and made archive-side matching quadratic in the number of entries.
-    let mut target_files_mapping: IndexMap<EntryName, Option<(usize, CollectedEntry)>> =
-        IndexMap::with_capacity(target_items.len());
-    for (idx, item) in target_items.into_iter().enumerate() {
-        match target_files_mapping.entry(EntryName::from_lossy(&item.path)) {
-            indexmap::map::Entry::Occupied(mut occupied) => {
-                // Matching against archive entries happens after this loop,
-                // so `occupied.get()` is always `Some` here; guard
-                // defensively rather than assume it.
-                if let Some((_, old)) = occupied.get()
-                    && old.path != item.path
-                {
-                    log::warn!(
-                        "Multiple update sources map to the same archive entry \"{}\": \"{}\" is used, \"{}\" is discarded",
-                        occupied.key(),
-                        item.path.display(),
-                        old.path.display(),
-                    );
-                }
-                occupied.insert(Some((idx, item)));
+    // Match the first archive occurrence by the original path, but resolve
+    // hard links only among selected inputs, in their command-line order.
+    enum Target {
+        Write(CollectedEntry),
+        RetainedFile(CollectedEntry),
+        Skip,
+    }
+    let mut targets: Vec<_> = target_items.into_iter().map(Target::Write).collect();
+    let mut by_path = HashMap::with_capacity(targets.len());
+    for idx in 0..targets.len() {
+        let Target::Write(item) = &targets[idx] else {
+            continue;
+        };
+        let name = EntryName::from_lossy(&item.path);
+        if let Some(previous) = by_path.insert(name, idx)
+            && let Target::Write(old) = &targets[previous]
+        {
+            if old.path != item.path {
+                log::warn!(
+                    "Multiple update sources map to the same archive entry \"{}\": \"{}\" is used, \"{}\" is discarded",
+                    EntryName::from_lossy(&item.path),
+                    item.path.display(),
+                    old.path.display(),
+                );
             }
-            indexmap::map::Entry::Vacant(vacant) => {
-                vacant.insert(Some((idx, item)));
-            }
+            targets[previous] = Target::Skip;
         }
     }
 
-    rayon::in_place_scope_fifo(|s| -> anyhow::Result<()> {
-        source.for_each_read_entry(
-            |entry| {
-                Strategy::transform(out_archive, &context, entry, |entry| {
-                    let entry = entry?;
-                    if let Some((idx, item)) = target_files_mapping
-                        .get_mut(entry.header().path())
-                        .and_then(Option::take)
-                    {
-                        let need_update =
-                            is_newer_than_archive(missing_time, &item.metadata, entry.metadata());
-                        if need_update {
-                            let tx = tx.clone();
-                            s.spawn_fifo(move |_| {
-                                log::debug!("Updating: {}", item.path.display());
-                                tx.send((idx, create_entry(&item, create_options)))
-                                    .unwrap_or_else(|_| {
-                                        unreachable!("receiver is held by scope owner")
-                                    });
-                            });
-                            // `--sync` controls whether the archive is forcibly
-                            // realigned to the disk state. With sync the old
-                            // archive entry is dropped and replaced by the new
-                            // one (PNA-native semantics). Without sync the old
-                            // entry is preserved and the new one is appended,
-                            // matching bsdtar's append-only `-u` behavior
-                            // (duplicate entries are allowed; later wins on
-                            // extraction).
-                            if sync { Ok(None) } else { Ok(Some(entry)) }
-                        } else {
-                            Ok(Some(entry))
-                        }
-                    } else if sync && !exists_on_disk(entry.header().path().as_path()) {
-                        log::debug!("Removing (sync): {}", entry.header().path());
-                        Ok(None)
+    source.for_each_read_entry(
+        |entry| {
+            Strategy::transform(out_archive, &context, entry, |entry| {
+                let entry = entry?;
+                if let Some(idx) = by_path.remove(entry.header().path())
+                    && let Target::Write(item) = std::mem::replace(&mut targets[idx], Target::Skip)
+                {
+                    if is_newer_than_archive(missing_time, &item.metadata, entry.metadata()) {
+                        targets[idx] = Target::Write(item);
+                        // Only --sync replaces the old entry; normal updates append.
+                        if sync { Ok(None) } else { Ok(Some(entry)) }
                     } else {
+                        // Sync forbids name edits, so a retained file can still be
+                        // the target of a new hard link. An old link cannot lead a group.
+                        if sync && entry.header().data_kind() == DataKind::FILE {
+                            targets[idx] = Target::RetainedFile(item);
+                        }
                         Ok(Some(entry))
                     }
-                })
-            },
-            allow_concatenated_archives,
-        )?;
+                } else if sync && !exists_on_disk(entry.header().path().as_path()) {
+                    log::debug!("Removing (sync): {}", entry.header().path());
+                    Ok(None)
+                } else {
+                    Ok(Some(entry))
+                }
+            })
+        },
+        allow_concatenated_archives,
+    )?;
 
-        // Add entries that were never matched against an archive entry above.
-        for (idx, item) in target_files_mapping.into_values().flatten() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    rayon::in_place_scope_fifo(|s| {
+        let selected = targets.into_iter().filter_map(|target| {
+            let (item, write) = match target {
+                Target::Write(item) => (item, true),
+                Target::RetainedFile(item) => (item, false),
+                Target::Skip => return None,
+            };
+            let prepared = item.prepare(&create_options.pathname_editor, &mut resolver)?;
+            write.then_some(prepared)
+        });
+        for (idx, item) in selected.enumerate() {
             let tx = tx.clone();
             s.spawn_fifo(move |_| {
-                log::debug!("Adding: {}", item.path.display());
-                tx.send((idx, create_entry(&item, create_options)))
+                tx.send((idx, create_entry(item, create_options)))
                     .unwrap_or_else(|_| unreachable!("receiver is held by scope owner"));
             });
         }
-        drop(tx);
-        Ok(())
-    })?;
+    });
+    drop(tx);
 
     for entry in ReorderByIndex::new(rx.into_iter()) {
-        if let Some(entry) = entry? {
-            if verbose {
-                eprintln!("a {}", entry.name());
-            }
-            out_archive.add_entry(entry)?;
+        let entry = entry?;
+        if verbose {
+            eprintln!("a {}", entry.name());
         }
+        out_archive.add_entry(entry)?;
     }
 
     Ok(())

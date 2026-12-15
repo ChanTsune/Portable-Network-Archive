@@ -7,9 +7,10 @@ use crate::{
         Command, ask_password,
         core::{
             AclStrategy, CollectOptions, CollectedItem, CreateOptions, EntryResult, FflagsStrategy,
-            KeepOptions, MacMetadataStrategy, PathFilter, PathTransformers, PathnameEditor,
-            PermissionStrategyResolver, TimeFilterResolver, TimeFilters, TimestampStrategyResolver,
-            XattrStrategy, collect_items_from_paths, drain_entry_results, entry_option,
+            ItemSource, KeepOptions, MacMetadataStrategy, PathFilter, PathTransformers,
+            PathnameEditor, PermissionStrategyResolver, TimeFilterResolver, TimeFilters,
+            TimestampStrategyResolver, XattrStrategy, collect_items_from_sources,
+            drain_entry_results, entry_option,
             iter::ReorderByIndex,
             re::{bsd::SubstitutionRule, gnu::TransformRule},
             read_paths, read_paths_stdin, spawn_entry_results, write_split_archive,
@@ -487,11 +488,18 @@ fn create_archive(args: CreateCommand) -> anyhow::Result<()> {
         filter: &filter,
         time_filters: &time_filters,
     };
+    let pathname_editor = PathnameEditor::new(
+        args.strip_components,
+        PathTransformers::new(args.substitutions, args.transforms),
+        false,
+        false,
+    );
     let mut resolver = HardlinkResolver::new(collect_options.follow_links);
-    let target_items = collect_items_from_paths(&files, &collect_options, &mut resolver)?
+    let sources = files
         .into_iter()
-        .map(CollectedItem::Filesystem)
-        .collect::<Vec<_>>();
+        .map(|path| ItemSource::Filesystem(path.into()));
+    let target_items =
+        collect_items_from_sources(sources, &collect_options, &pathname_editor, &mut resolver)?;
 
     if let Some(parent) = archive.parent() {
         fs::create_dir_all(parent)?;
@@ -524,12 +532,6 @@ fn create_archive(args: CreateCommand) -> anyhow::Result<()> {
         fflags_strategy: FflagsStrategy::Never,
         mac_metadata_strategy: MacMetadataStrategy::Never,
     };
-    let pathname_editor = PathnameEditor::new(
-        args.strip_components,
-        PathTransformers::new(args.substitutions, args.transforms),
-        false,
-        false,
-    );
     let password = password.as_deref();
     let write_option = entry_option(args.compression, args.cipher, args.hash, password);
     let creation_context = CreationContext {

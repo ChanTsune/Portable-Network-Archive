@@ -195,3 +195,53 @@ fn diff_detects_missing_hardlink() {
     fs::remove_file(&link).unwrap();
     assert!(!run_diff(&archive_path));
 }
+
+/// Precondition: Three paths share a file, with the first one shallower than the others.
+/// Action: Strip enough components to remove only the first path during creation.
+/// Expectation: The first survivor stores the payload and the next links to its edited name.
+#[test]
+fn strip_components_keeps_surviving_hardlinks() {
+    setup();
+    let dir = Path::new("strip_hardlinks");
+    let nested = dir.join("nested");
+    if dir.exists() {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(dir.join("first"), b"payload").unwrap();
+    fs::hard_link(dir.join("first"), nested.join("second")).unwrap();
+    fs::hard_link(dir.join("first"), nested.join("third")).unwrap();
+
+    cli::Cli::try_parse_from([
+        "pna",
+        "create",
+        "--unstable",
+        "--strip-components",
+        "2",
+        "-f",
+        "strip_hardlinks/test.pna",
+        "strip_hardlinks/first",
+        "strip_hardlinks/nested/second",
+        "strip_hardlinks/nested/third",
+    ])
+    .unwrap()
+    .execute()
+    .unwrap();
+
+    let mut entries = Vec::new();
+    for_each_entry(dir.join("test.pna"), |entry| entries.push(entry)).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].header().path().as_str(), "second");
+    assert_eq!(entries[0].header().data_kind(), pna::DataKind::FILE);
+    let mut bytes = Vec::new();
+    std::io::copy(
+        &mut entries[0]
+            .reader(pna::ReadOptions::with_password::<&[u8]>(None))
+            .unwrap(),
+        &mut bytes,
+    )
+    .unwrap();
+    assert_eq!(bytes, b"payload");
+    assert_eq!(entries[1].header().path().as_str(), "third");
+    assert_eq!(read_hardlink_target(&entries[1]), "second");
+}
