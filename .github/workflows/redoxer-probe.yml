@@ -7,49 +7,45 @@ permissions: {}
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 23
     steps:
-      - name: Alternate two pinned guests on one host
+      - name: Compare expected panic on both stock guests
         shell: bash
         run: |
           set -euo pipefail
-          uname -srmo
-          lscpu | grep -E 'Model name|Architecture|Hypervisor'
           old=redoxos/redoxer@sha256:92775198a6d56befde47138558832e9ac8b9e0c88e6ddb70e36a3be364d9197d
           new=redoxos/redoxer@sha256:cefda9badbe49fe2877b43b8e1a1c8653941e099a9cf3906ba4f80da17af98bf
-          for image in "$old" "$new"; do
-            docker pull "$image"
-            docker image inspect --format '{{.Id}} {{.Created}}' "$image"
-            docker run --rm --entrypoint bash "$image" -ec '
-              qemu-system-x86_64 --version
-              sha256sum "$(command -v redoxer)" "$(command -v qemu-system-x86_64)"
-              find /root/.redoxer/x86_64-unknown-redox -maxdepth 2 -type f -exec sha256sum {} +
-            '
-          done
+          mkdir source
+          curl --fail --silent --show-error --location 'https://api.github.com/repos/ChanTsune/Portable-Network-Archive/tarball/b15bef4eec236a6f7a11d652f83987f0d7c17fec' | tar -xz -C source --strip-components=1
+          cd source
+          docker pull "$old"
+          docker pull "$new"
+          docker run --rm --entrypoint bash --mount "type=bind,src=$PWD,dst=/probe" -w /probe "$new" -ec '
+            TARGET=x86_64-unknown-redox
+            export PATH="/root/.redoxer/$TARGET/toolchain/bin:$PATH"
+            export RUSTUP_TOOLCHAIN="/root/.redoxer/$TARGET/toolchain"
+            export AR_x86_64_unknown_redox=x86_64-unknown-redox-ar
+            export CC_x86_64_unknown_redox=x86_64-unknown-redox-gcc
+            export CARGO_TARGET_X86_64_UNKNOWN_REDOX_LINKER=x86_64-unknown-redox-gcc
+            cargo test -p libpna -p pna -p portable-network-archive --lib --locked --target "$TARGET" --no-run --message-format=json > build.json
+          '
+          binary=$(jq -rs '[.[]|select(.reason=="compiler-artifact" and .target.name=="libpna" and .profile.test and .executable != null)] | last | .executable' build.json)
+          cp "${binary#/probe/}" probe-libpna
+          sha256sum probe-libpna
+          mkdir -p resources/test
           log=$(mktemp)
-          for pair in {1..26}; do
-            if (( SECONDS > 1300 )); then break; fi
-            order=(old new)
-            if (( pair % 2 == 0 )); then order=(new old); fi
-            for label in "${order[@]}"; do
-              start=$SECONDS
+          for case_name in echo control panic panic control echo; do
+            for label in old new; do
               status=0
-              docker run --rm --entrypoint bash -w /probe -e TARGET=x86_64-unknown-redox -e RUST_BACKTRACE=1 -e REDOXER_QEMU_ARGS="-smp 1" -e REDOXER_QEMU_BINARY=qemu-system-x86_64 "${!label}" -ec '
-                export PATH="/root/.redoxer/$TARGET/toolchain/bin:$PATH"
-                export RUSTUP_TOOLCHAIN="/root/.redoxer/$TARGET/toolchain"
-                mkdir -p resources/test
-                exec timeout -k 5s 40s redoxer exec --folder "$PWD/:$PWD/" --folder "$PWD/resources/test/:/root" -- echo PROBE_OK
-              ' >"$log" 2>&1 || status=$?
-              result=other
-              if [[ $status == 0 ]] && grep -q "^PROBE_OK" "$log" && grep -qF "## redoxer (success) ##" "$log"; then
-                result=ok
-              elif grep -qF "## preparing environment ##" "$log" && grep -qF "NAME /usr/bin/env," "$log" && grep -qF '"/usr/lib/run_redoxer.ion" failed with signal: 11 (SIGSEGV)' "$log" && ! grep -qF "## running redoxer ##" "$log"; then
-                result=guest_fault
-              else
-                tail -12 "$log"
-              fi
-              echo "pair=$pair image=$label result=$result status=$status elapsed=$((SECONDS-start))"
-              grep -E '## (preparing environment|running redoxer|redoxer \()|NAME /usr/bin/env,|failed with signal:|^PROBE_OK|Page fault:|qemu-system-x86_64' "$log" || true
-              if [[ $result == other ]]; then exit 1; fi
+              docker run --rm --entrypoint bash --mount "type=bind,src=$PWD,dst=/probe,readonly" -w /probe -e REDOXER_QEMU_ARGS="-smp 1" -e REDOXER_QEMU_BINARY=qemu-system-x86_64 -e RUST_BACKTRACE=1 "${!label}" -ec '
+                case "$1" in
+                  echo) set -- echo PROBE_OK ;;
+                  control) set -- /probe/probe-libpna --exact entry::options::tests::allows_header_rewrite_only_for_cbc_and_ctr --test-threads=1 ;;
+                  panic) set -- /probe/probe-libpna --exact entry::options::tests::build_without_password_panics --test-threads=1 ;;
+                esac
+                exec timeout -k 5s 50s redoxer exec --folder "$PWD/:$PWD/" --folder "$PWD/resources/test/:/root" -- "$@"
+              ' _ "$case_name" >"$log" 2>&1 || status=$?
+              echo "image=$label case=$case_name status=$status"
+              grep -E 'preparing environment|running redoxer|redoxer \(|SIGILL|SIGSEGV|/usr/bin/env|Abort|^test |^running [0-9]|PROBE_OK' "$log" || tail -15 "$log"
             done
           done
