@@ -108,7 +108,7 @@ jobs:
       matrix:
         include:
           # no versioned tag is published upstream; pinned to the current `latest` digest
-          - container: redoxos/redoxer:latest@sha256:92775198a6d56befde47138558832e9ac8b9e0c88e6ddb70e36a3be364d9197d
+          - container: redoxos/redoxer:latest@sha256:cefda9badbe49fe2877b43b8e1a1c8653941e099a9cf3906ba4f80da17af98bf
             target: x86_64-unknown-redox
     runs-on: ubuntu-latest
     timeout-minutes: 150
@@ -128,6 +128,18 @@ jobs:
           # "Using old SYS_OPENAT_INTO ... update relibc/base and rebuild"
           export PATH="/root/.redoxer/$TARGET/toolchain/bin:$PATH"
           export RUSTUP_TOOLCHAIN="/root/.redoxer/$TARGET/toolchain"
+          # The bundled GCC selects crtbegin.o for static executables, which
+          # leaves unwind frames unregistered on Redox. Remove this override
+          # when the pinned toolchain selects the static startup object itself.
+          static_startup_obj="$("$CARGO_TARGET_X86_64_UNKNOWN_REDOX_LINKER" -print-file-name=crtbeginT.o)"
+          if [ ! -f "$static_startup_obj" ] || [ ! -r "$static_startup_obj" ] || [ "${static_startup_obj#/}" = "$static_startup_obj" ]; then
+            printf 'Missing Redox static startup object: %s\n' "$static_startup_obj" >&2
+            exit 1
+          fi
+          static_startup_dir="$(mktemp -d /tmp/pna-redox-crt.XXXXXX)"
+          trap 'rm -f "$static_startup_dir/crtbegin.o"; rmdir "$static_startup_dir"' EXIT
+          ln -s "$static_startup_obj" "$static_startup_dir/crtbegin.o"
+          export CARGO_TARGET_X86_64_UNKNOWN_REDOX_RUSTFLAGS="-C link-arg=-B$static_startup_dir/"
           # map the workspace to the same absolute path inside the VM so Cargo's
           # compile-time CARGO_* paths resolve; the small /root mapping avoids
           # redoxer's automatic test-binary copy (the trailing "/" is required)
