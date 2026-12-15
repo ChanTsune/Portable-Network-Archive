@@ -1,51 +1,72 @@
-name: Redoxer startup probe
+name: Redox panic isolation
 on:
   push:
-    branches: [experiment/redoxer-startup-probe]
+    branches: [experiment/redox-panic-cause-matrix]
     paths: [.github/workflows/redoxer-probe.yml]
 permissions: {}
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 23
+    timeout-minutes: 15
     steps:
-      - name: Compare expected panic on both stock guests
+      - name: Cross toolchains with guests; no PNA code
         shell: bash
         run: |
           set -euo pipefail
-          old=redoxos/redoxer@sha256:92775198a6d56befde47138558832e9ac8b9e0c88e6ddb70e36a3be364d9197d
-          new=redoxos/redoxer@sha256:cefda9badbe49fe2877b43b8e1a1c8653941e099a9cf3906ba4f80da17af98bf
-          mkdir source
-          curl --fail --silent --show-error --location 'https://api.github.com/repos/ChanTsune/Portable-Network-Archive/tarball/b15bef4eec236a6f7a11d652f83987f0d7c17fec' | tar -xz -C source --strip-components=1
-          cd source
-          docker pull "$old"
-          docker pull "$new"
-          docker run --rm --entrypoint bash --mount "type=bind,src=$PWD,dst=/probe" -w /probe "$new" -ec '
-            TARGET=x86_64-unknown-redox
-            export PATH="/root/.redoxer/$TARGET/toolchain/bin:$PATH"
-            export RUSTUP_TOOLCHAIN="/root/.redoxer/$TARGET/toolchain"
-            export AR_x86_64_unknown_redox=x86_64-unknown-redox-ar
-            export CC_x86_64_unknown_redox=x86_64-unknown-redox-gcc
-            export CARGO_TARGET_X86_64_UNKNOWN_REDOX_LINKER=x86_64-unknown-redox-gcc
-            cargo test -p libpna -p pna -p portable-network-archive --lib --locked --target "$TARGET" --no-run --message-format=json > build.json
-          '
-          binary=$(jq -rs '[.[]|select(.reason=="compiler-artifact" and .target.name=="libpna" and .profile.test and .executable != null)] | last | .executable' build.json)
-          cp "${binary#/probe/}" probe-libpna
-          sha256sum probe-libpna
-          mkdir -p resources/test
-          log=$(mktemp)
-          for case_name in echo control panic panic control echo; do
-            for label in old new; do
-              status=0
-              docker run --rm --entrypoint bash --mount "type=bind,src=$PWD,dst=/probe,readonly" -w /probe -e REDOXER_QEMU_ARGS="-smp 1" -e REDOXER_QEMU_BINARY=qemu-system-x86_64 -e RUST_BACKTRACE=1 "${!label}" -ec '
-                case "$1" in
-                  echo) set -- echo PROBE_OK ;;
-                  control) set -- /probe/probe-libpna --exact entry::options::tests::allows_header_rewrite_only_for_cbc_and_ctr --test-threads=1 ;;
-                  panic) set -- /probe/probe-libpna --exact entry::options::tests::build_without_password_panics --test-threads=1 ;;
-                esac
-                exec timeout -k 5s 50s redoxer exec --folder "$PWD/:$PWD/" --folder "$PWD/resources/test/:/root" -- "$@"
-              ' _ "$case_name" >"$log" 2>&1 || status=$?
-              echo "image=$label case=$case_name status=$status"
-              grep -E 'preparing environment|running redoxer|redoxer \(|SIGILL|SIGSEGV|/usr/bin/env|Abort|^test |^running [0-9]|PROBE_OK' "$log" || tail -15 "$log"
+          export old=redoxos/redoxer@sha256:92775198a6d56befde47138558832e9ac8b9e0c88e6ddb70e36a3be364d9197d
+          export new=redoxos/redoxer@sha256:cefda9badbe49fe2877b43b8e1a1c8653941e099a9cf3906ba4f80da17af98bf
+          mkdir probe
+          cd probe
+          cat > probe.rs <<'RS'
+          fn main() {
+              let mode = std::env::args().nth(1).unwrap();
+              eprintln!("CONTROL {} unwind={} OK", mode, cfg!(panic = "unwind"));
+              match mode.as_str() {
+                  "exit" => std::process::exit(17),
+                  "catch" => {
+                      std::panic::set_hook(Box::new(|_| eprintln!("in hook")));
+                      assert!(std::panic::catch_unwind(|| panic!("expected")).is_err());
+                      eprintln!("CAUGHT");
+                  }
+                  _ => unreachable!()
+              }
+          }
+          #[test] fn a_normal() { eprintln!("NORMAL TEST OK"); }
+          #[test] #[should_panic] fn b_expected() { panic!("expected"); }
+          RS
+          for cc in old new; do
+            docker pull "${!cc}" | tail -3
+            docker run --rm --entrypoint bash --mount "type=bind,src=$PWD,dst=/probe" -w /probe "${!cc}" -ec '
+              target=x86_64-unknown-redox
+              export PATH="/root/.redoxer/$target/toolchain/bin:$PATH"
+              export RUSTUP_TOOLCHAIN="/root/.redoxer/$target/toolchain"
+              rustc -vV
+              rustc --target "$target" --print cfg
+              for what in test main; do
+                args=()
+                if [[ $what == test ]]; then args+=(--test); fi
+                rustc --edition=2021 --target "$target" -C linker=x86_64-unknown-redox-gcc -g "${args[@]}" probe.rs -o "$what-$1"
+              done
+              ls -l /root/.redoxer/$target/
+              x86_64-unknown-redox-gcc -v
+            ' _ "$cc"
+            for bin in test-$cc main-$cc; do
+              file "$bin"; sha256sum "$bin"
+              readelf -d "$bin" | grep NEEDED || true
+              nm -C "$bin" | grep -E 'panic_unwind|_Unwind_(Raise|Resume)|rust_eh_personality| rust_begin_unwind|abort$' | head -30 || true
             done
+          done
+          for spec in 'old old test' 'new new test' 'old new test' 'new old test' 'old old catch' 'new new catch' 'old new catch' 'new old catch' 'new old exit' 'new new exit'; do
+            read -r cc guest mode <<< "$spec"
+            case "$mode" in
+              test) set -- "/probe/test-$cc" --test-threads=1 --nocapture ;;
+              *) set -- "/probe/main-$cc" "$mode" ;;
+            esac
+            echo "START cc=$cc guest=$guest mode=$mode"
+            status=0
+            docker run --rm --entrypoint bash --mount "type=bind,src=$PWD,dst=/probe,readonly" -w /probe -e REDOXER_QEMU_ARGS="-smp 1" -e REDOXER_QEMU_BINARY=qemu-system-x86_64 "${!guest}" -ec '
+                exec timeout -k 5s 38s redoxer exec --folder "$PWD/:$PWD/" -- "$@"
+            ' _ "$@" > ../log 2>&1 || status=$?
+            sed -E 's/\x1b\[[0-9;?]*[[:alpha:]]//g' ../log | tail -60
+            echo "RESULT cc=$cc guest=$guest mode=$mode status=$status"
           done
