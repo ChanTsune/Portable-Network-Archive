@@ -30,9 +30,9 @@ pub(crate) use path_filter::PathFilter;
 use path_slash::*;
 pub(crate) use path_transformer::PathTransformers;
 use pna::{
-    Archive, DataKind, DirEntryBuilder, EntryContent, FileEntryBuilder, HardLinkEntryBuilder,
-    LinkTargetType, Metadata, NormalEntry, OpaqueEntryBuilder, PNA_SIGNATURE, ReadEntry,
-    ReadOptions, SymlinkEntryBuilder, WriteOptions, prelude::*,
+    Archive, DataKind, DirEntryBuilder, EntryContent, EntryName, EntryReference, FileEntryBuilder,
+    HardLinkEntryBuilder, LinkTargetType, Metadata, NormalEntry, OpaqueEntryBuilder, PNA_SIGNATURE,
+    ReadEntry, ReadOptions, SymlinkEntryBuilder, WriteOptions, prelude::*,
 };
 use std::{
     borrow::Cow,
@@ -340,7 +340,30 @@ pub(crate) enum StoreAs {
     File,
     Dir,
     Symlink(LinkTargetType),
-    Hardlink(PathBuf),
+    Hardlink(EntryReference),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PreparedEntry {
+    source: CollectedEntry,
+    name: EntryName,
+}
+
+impl CollectedEntry {
+    /// Bind hard links in input order, only after selection and path editing.
+    pub(crate) fn prepare(
+        mut self,
+        editor: &PathnameEditor,
+        resolver: &mut HardlinkResolver,
+    ) -> Option<PreparedEntry> {
+        let name = editor.edit_entry_name(&self.path)?;
+        if matches!(self.store_as, StoreAs::File)
+            && let Ok(Some(target)) = resolver.resolve(&self.path, &name)
+        {
+            self.store_as = StoreAs::Hardlink(target);
+        }
+        Some(PreparedEntry { source: self, name })
+    }
 }
 
 /// Source of an archive to include (file path or stdin).
@@ -478,9 +501,11 @@ pub(crate) fn validate_no_duplicate_stdin(sources: &[ItemSource]) -> anyhow::Res
 /// This preserves the CLI argument order while separating filesystem items
 /// (which need entry building) from archive markers (which need entry copying).
 #[derive(Clone, Debug)]
+// Boxing the common filesystem variant would allocate once per input.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum CollectedItem {
     /// A filesystem item with its path and storage strategy.
-    Filesystem(CollectedEntry),
+    Filesystem(PreparedEntry),
     /// A marker indicating where to insert entries from an archive source.
     ArchiveMarker(ArchiveSource),
 }
@@ -493,7 +518,7 @@ pub(crate) enum CollectedItem {
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum EntryResult {
     /// A single entry from a filesystem item.
-    Single(io::Result<Option<NormalEntry>>),
+    Single(io::Result<NormalEntry>),
     /// A batch of entries from an archive source.
     Batch(io::Result<Vec<io::Result<Option<NormalEntry>>>>),
 }
@@ -501,7 +526,7 @@ pub(crate) enum EntryResult {
 impl EntryResult {
     pub(crate) fn into_entries(self) -> Vec<io::Result<Option<NormalEntry>>> {
         match self {
-            EntryResult::Single(entry) => vec![entry],
+            EntryResult::Single(entry) => vec![entry.map(Some)],
             EntryResult::Batch(entries) => entries.unwrap_or_else(|e| vec![Err(e)]),
         }
     }
@@ -516,9 +541,7 @@ where
     for result in ReorderByIndex::new(results.into_iter()) {
         match result {
             EntryResult::Single(entry) => {
-                if let Some(entry) = entry? {
-                    add_entry(entry)?;
-                }
+                add_entry(entry?)?;
             }
             EntryResult::Batch(entries) => {
                 for entry in entries? {
@@ -548,10 +571,10 @@ pub(crate) fn spawn_entry_results(
                 CollectedItem::Filesystem(entry) => {
                     let tx = tx.clone();
                     s.spawn_fifo(move |_| {
-                        log::debug!("Adding: {}", entry.path.display());
+                        log::debug!("Adding: {}", entry.source.path.display());
                         tx.send((
                             idx,
-                            EntryResult::Single(create_entry(&entry, create_options)),
+                            EntryResult::Single(create_entry(entry, create_options)),
                         ))
                         .unwrap_or_else(|_| unreachable!("receiver is held by scope owner"));
                     })
@@ -594,6 +617,7 @@ pub(crate) fn spawn_entry_results(
 pub(crate) fn collect_items_from_sources(
     sources: impl IntoIterator<Item = ItemSource>,
     options: &CollectOptions<'_>,
+    editor: &PathnameEditor,
     hardlink_resolver: &mut HardlinkResolver,
 ) -> io::Result<Vec<CollectedItem>> {
     let mut results = Vec::new();
@@ -601,8 +625,13 @@ pub(crate) fn collect_items_from_sources(
     for source in sources {
         match source {
             ItemSource::Filesystem(path) => {
-                let items = collect_items_with_state(&path, options, hardlink_resolver)?;
-                results.extend(items.into_iter().map(CollectedItem::Filesystem));
+                let items = collect_items(&path, options)?;
+                results.extend(
+                    items
+                        .into_iter()
+                        .filter_map(|item| item.prepare(editor, hardlink_resolver))
+                        .map(CollectedItem::Filesystem),
+                );
             }
             ItemSource::Archive(archive_source) => {
                 results.push(CollectedItem::ArchiveMarker(archive_source));
@@ -615,11 +644,6 @@ pub(crate) fn collect_items_from_sources(
 
 /// Collects items from multiple paths, preserving CLI argument order.
 ///
-/// State such as hardlink detection is shared across all paths via the provided
-/// `HardlinkResolver`, enabling cross-path hardlink recognition. The resolver
-/// can be inspected after collection to check for incomplete hardlink sets via
-/// [`HardlinkResolver::incomplete_links`].
-///
 /// # Order Preservation
 ///
 /// Items are collected in the order paths are provided. Each path's items
@@ -628,15 +652,10 @@ pub(crate) fn collect_items_from_sources(
 pub(crate) fn collect_items_from_paths<P: AsRef<Path>>(
     paths: impl IntoIterator<Item = P>,
     options: &CollectOptions<'_>,
-    hardlink_resolver: &mut HardlinkResolver,
 ) -> io::Result<Vec<CollectedEntry>> {
     let mut results = Vec::new();
     for path in paths {
-        results.extend(collect_items_with_state(
-            path.as_ref(),
-            options,
-            hardlink_resolver,
-        )?);
+        results.extend(collect_items(path.as_ref(), options)?);
     }
     Ok(results)
 }
@@ -669,7 +688,7 @@ fn normalize_non_follow_root_path<'a>(path: &'a Path, options: &CollectOptions<'
 /// Returns a list of [`CollectedEntry`] indicating how each discovered item
 /// should be stored in the archive (`StoreAs`), along with its pre-captured
 /// metadata. Traversal supports recursion, exclusion filters, and correct
-/// handling of symbolic and hard links.
+/// handling of symbolic links.
 ///
 /// Behavior summary:
 /// - Recursion: when `options.recursive` is true, subdirectories are walked
@@ -690,17 +709,10 @@ fn normalize_non_follow_root_path<'a>(path: &'a Path, options: &CollectOptions<'
 ///   `options.follow_command_links` is true, only the top-level input path (depth 0)
 ///   is followed; nested symlinks require `follow_links`. Broken symlinks are
 ///   still returned as `StoreAs::Symlink`.
-/// - Hard links: regular files detected as hard links to a previously seen
-///   file are returned as `StoreAs::Hardlink(<target>)`, where `<target>` is the
-///   canonical path of the first occurrence; otherwise they are returned as
-///   `StoreAs::File`.
 /// - One File System: when `options.one_file_system` is true, the traversal will not
 ///   cross filesystem boundaries.
 /// - Unsupported types: special files that are neither regular files, dirs, nor
 ///   symlinks produce an `io::ErrorKind::Unsupported` error.
-///
-/// This function accepts a shared `HardlinkResolver` to enable cross-path hardlink
-/// detection when collecting from multiple paths.
 ///
 /// Returns a vector of [`CollectedEntry`] on success.
 ///
@@ -710,11 +722,7 @@ fn normalize_non_follow_root_path<'a>(path: &'a Path, options: &CollectOptions<'
 /// tolerated and returned as `StoreAs::Symlink` instead of an error. Returns
 /// `io::ErrorKind::Unsupported` for entries with unsupported types. Other walk
 /// errors are wrapped using `io::Error::other`.
-pub(crate) fn collect_items_with_state(
-    path: &Path,
-    options: &CollectOptions<'_>,
-    hardlink_resolver: &mut HardlinkResolver,
-) -> io::Result<Vec<CollectedEntry>> {
+fn collect_items(path: &Path, options: &CollectOptions<'_>) -> io::Result<Vec<CollectedEntry>> {
     let mut ig = ignore::Ignore::default();
     let mut out = Vec::new();
 
@@ -805,11 +813,7 @@ pub(crate) fn collect_items_with_state(
                     let link_target_type = detect_symlink_target_type(entry_path, &meta)?;
                     Some((StoreAs::Symlink(link_target_type), meta))
                 } else if is_file {
-                    if let Some(linked) = hardlink_resolver.resolve(entry_path).ok().flatten() {
-                        Some((StoreAs::Hardlink(linked), fs::metadata(entry_path)?))
-                    } else {
-                        Some((StoreAs::File, fs::metadata(entry_path)?))
-                    }
+                    Some((StoreAs::File, fs::metadata(entry_path)?))
                 } else if is_dir {
                     if options.keep_dir {
                         Some((StoreAs::Dir, fs::metadata(entry_path)?))
@@ -958,28 +962,23 @@ pub(crate) fn write_from_path(writer: &mut impl Write, path: impl AsRef<Path>) -
 }
 
 pub(crate) fn create_entry(
-    item: &CollectedEntry,
+    PreparedEntry {
+        source,
+        name: entry_name,
+    }: PreparedEntry,
     CreateOptions {
         option,
         keep_options,
         pathname_editor,
     }: &CreateOptions,
-) -> io::Result<Option<NormalEntry>> {
+) -> io::Result<NormalEntry> {
     let CollectedEntry {
-        path,
+        ref path,
         store_as,
-        metadata,
-    } = item;
-    let Some(entry_name) = pathname_editor.edit_entry_name(path) else {
-        log::debug!("Skip: {}", path.display());
-        return Ok(None);
-    };
+        ref metadata,
+    } = source;
     match store_as {
-        StoreAs::Hardlink(source) => {
-            let Some((reference, _)) = pathname_editor.edit_hardlink(source) else {
-                log::debug!("Skip: {}", path.display());
-                return Ok(None);
-            };
+        StoreAs::Hardlink(reference) => {
             let mut entry = HardLinkEntryBuilder::new(entry_name, reference)?;
             entry.metadata(build_entry_metadata(path, keep_options, metadata)?);
             for chunk in collect_extra_chunks(path, keep_options, metadata)? {
@@ -993,7 +992,7 @@ pub(crate) fn create_entry(
             let mut entry = SymlinkEntryBuilder::new(entry_name, reference)?;
             entry.metadata(
                 build_entry_metadata(path, keep_options, metadata)?
-                    .with_link_target_type(Some(*link_target_type)),
+                    .with_link_target_type(Some(link_target_type)),
             );
             for chunk in collect_extra_chunks(path, keep_options, metadata)? {
                 entry.add_extra_chunk(chunk);
@@ -1018,7 +1017,6 @@ pub(crate) fn create_entry(
             entry.build()
         }
     }
-    .map(Some)
 }
 
 pub(crate) fn entry_option(
@@ -2710,8 +2708,7 @@ mod tests {
         let filter = empty_path_filter();
         let time_filters = empty_time_filters();
         let options = default_collect_options(&filter, &time_filters);
-        let mut resolver = HardlinkResolver::new(options.follow_links);
-        let items = collect_items_from_paths([source], &options, &mut resolver).unwrap();
+        let items = collect_items_from_paths([source], &options).unwrap();
         assert_eq!(
             items.into_iter().map(|it| it.path).collect::<HashSet<_>>(),
             HashSet::new()
@@ -2725,8 +2722,7 @@ mod tests {
         let time_filters = empty_time_filters();
         let mut options = default_collect_options(&filter, &time_filters);
         options.keep_dir = true;
-        let mut resolver = HardlinkResolver::new(options.follow_links);
-        let items = collect_items_from_paths([source], &options, &mut resolver).unwrap();
+        let items = collect_items_from_paths([source], &options).unwrap();
         assert_eq!(
             items.into_iter().map(|it| it.path).collect::<HashSet<_>>(),
             [concat!(
@@ -2746,8 +2742,7 @@ mod tests {
         let time_filters = empty_time_filters();
         let mut options = default_collect_options(&filter, &time_filters);
         options.recursive = true;
-        let mut resolver = HardlinkResolver::new(options.follow_links);
-        let items = collect_items_from_paths([source], &options, &mut resolver).unwrap();
+        let items = collect_items_from_paths([source], &options).unwrap();
         assert_eq!(
             items.into_iter().map(|it| it.path).collect::<HashSet<_>>(),
             [

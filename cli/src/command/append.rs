@@ -6,10 +6,10 @@ use crate::{
     command::{
         Command, ask_password,
         core::{
-            AclStrategy, CollectOptions, CollectedItem, CreateOptions, FflagsStrategy, KeepOptions,
-            MacMetadataStrategy, PathFilter, PathTransformers, PathnameEditor,
+            AclStrategy, CollectOptions, CollectedItem, CreateOptions, FflagsStrategy, ItemSource,
+            KeepOptions, MacMetadataStrategy, PathFilter, PathTransformers, PathnameEditor,
             PermissionStrategyResolver, TimeFilterResolver, TimeFilters, TimestampStrategyResolver,
-            XattrStrategy, collect_items_from_paths, drain_entry_results, entry_option,
+            XattrStrategy, collect_items_from_sources, drain_entry_results, entry_option,
             re::{bsd::SubstitutionRule, gnu::TransformRule},
             read_paths, read_paths_stdin, spawn_entry_results,
         },
@@ -498,10 +498,15 @@ fn append_to_archive(args: AppendCommand) -> anyhow::Result<()> {
         time_filters: &time_filters,
     };
     let mut resolver = HardlinkResolver::new(collect_options.follow_links);
-    let target_items = collect_items_from_paths(&files, &collect_options, &mut resolver)?
+    let sources = files
         .into_iter()
-        .map(CollectedItem::Filesystem)
-        .collect::<Vec<_>>();
+        .map(|path| ItemSource::Filesystem(path.into()));
+    let target_items = collect_items_from_sources(
+        sources,
+        &collect_options,
+        &create_options.pathname_editor,
+        &mut resolver,
+    )?;
 
     run_append_archive(
         &create_options,

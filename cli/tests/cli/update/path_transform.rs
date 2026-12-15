@@ -230,3 +230,77 @@ fn update_with_strip_components_appends_transformed_name() {
     assert_eq!(read_entry_content(&archive_path, &original), b"old");
     assert_eq!(read_entry_content(&archive_path, &transformed), b"new");
 }
+
+/// Precondition: An unchanged archived file has a new hard link on disk.
+/// Action: Compare renaming the unchanged path during update with synchronizing both paths.
+/// Expectation: Only synchronization links the new path to the retained file.
+#[test]
+fn update_hardlink_to_unchanged_file() {
+    setup();
+    let base = "update_hardlink_to_unchanged_file";
+    let _ = fs::remove_dir_all(base);
+    fs::create_dir_all(base).unwrap();
+    let first = format!("{base}/first");
+    let second = format!("{base}/second");
+    let archive_path = format!("{base}/archive.pna");
+    fs::write(&first, b"payload").unwrap();
+    fs::hard_link(&first, &second).unwrap();
+
+    cli::Cli::try_parse_from([
+        "pna",
+        "create",
+        "-f",
+        &archive_path,
+        "--keep-timestamp",
+        &first,
+    ])
+    .unwrap()
+    .execute()
+    .unwrap();
+    let sync_path = format!("{base}/sync.pna");
+    fs::copy(&archive_path, &sync_path).unwrap();
+
+    cli::Cli::try_parse_from([
+        "pna",
+        "update",
+        "-f",
+        &archive_path,
+        "--overwrite",
+        "--unstable",
+        "-s",
+        "/first$/renamed/",
+        &first,
+        &second,
+    ])
+    .unwrap()
+    .execute()
+    .unwrap();
+
+    assert_eq!(
+        archive::get_archive_entry_names(&archive_path),
+        [first.as_str(), second.as_str()]
+    );
+    assert_eq!(read_entry_content(&archive_path, &second), b"payload");
+
+    cli::Cli::try_parse_from([
+        "pna",
+        "update",
+        "-f",
+        &sync_path,
+        "--sync",
+        "--overwrite",
+        &first,
+        &second,
+    ])
+    .unwrap()
+    .execute()
+    .unwrap();
+
+    let mut entries = Vec::new();
+    archive::for_each_entry(sync_path, |entry| entries.push(entry)).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].header().path().as_str(), first);
+    assert_eq!(entries[0].header().data_kind(), pna::DataKind::FILE);
+    assert_eq!(entries[1].header().path().as_str(), second);
+    assert_eq!(archive::read_hardlink_target(&entries[1]), first);
+}

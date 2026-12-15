@@ -948,8 +948,15 @@ fn run_create_archive(args: BsdtarCommand) -> anyhow::Result<()> {
         filter: &filter,
         time_filters: &time_filters,
     };
+    let pathname_editor = PathnameEditor::new(
+        args.strip_components,
+        PathTransformers::new(args.substitutions, args.transforms),
+        args.absolute_paths,
+        true,
+    );
     let mut resolver = HardlinkResolver::new(collect_options.follow_links);
-    let target_items = collect_items_from_sources(sources, &collect_options, &mut resolver)?;
+    let target_items =
+        collect_items_from_sources(sources, &collect_options, &pathname_editor, &mut resolver)?;
     if args.check_links {
         for (path, expected, archived) in resolver.incomplete_links() {
             log::warn!(
@@ -1006,12 +1013,7 @@ fn run_create_archive(args: BsdtarCommand) -> anyhow::Result<()> {
         write_option: cli_option,
         keep_options,
         solid: args.solid,
-        pathname_editor: PathnameEditor::new(
-            args.strip_components,
-            PathTransformers::new(args.substitutions, args.transforms),
-            args.absolute_paths,
-            true,
-        ),
+        pathname_editor,
     };
     if let Some(file) = archive_file {
         create_archive_file(
@@ -1409,7 +1411,12 @@ fn run_append(args: BsdtarCommand) -> anyhow::Result<()> {
     let mut resolver = HardlinkResolver::new(collect_options.follow_links);
     if let Some(file) = &archive_path {
         let archive = open_archive_then_seek_to_end(file, args.ignore_zeros)?;
-        let target_items = collect_items_from_sources(sources, &collect_options, &mut resolver)?;
+        let target_items = collect_items_from_sources(
+            sources,
+            &collect_options,
+            &create_options.pathname_editor,
+            &mut resolver,
+        )?;
         run_append_archive(
             &create_options,
             archive,
@@ -1421,7 +1428,12 @@ fn run_append(args: BsdtarCommand) -> anyhow::Result<()> {
             args.ignore_zeros,
         )
     } else {
-        let target_items = collect_items_from_sources(sources, &collect_options, &mut resolver)?;
+        let target_items = collect_items_from_sources(
+            sources,
+            &collect_options,
+            &create_options.pathname_editor,
+            &mut resolver,
+        )?;
         let mut output_archive = Archive::write_header(io::stdout().lock())?;
         run_across_archive_readers(
             std::iter::once(io::stdin().lock()),
@@ -1584,8 +1596,8 @@ fn run_update(args: BsdtarCommand, umask: Umask) -> anyhow::Result<()> {
         filter: &filter,
         time_filters: &time_filters,
     };
-    let mut resolver = HardlinkResolver::new(collect_options.follow_links);
-    let target_items = collect_items_from_paths(&files, &collect_options, &mut resolver)?;
+    let target_items = collect_items_from_paths(&files, &collect_options)?;
+    let resolver = HardlinkResolver::new(collect_options.follow_links);
 
     let archives = collect_split_archives(&archive_path)?;
 
@@ -1598,6 +1610,7 @@ fn run_update(args: BsdtarCommand, umask: Umask) -> anyhow::Result<()> {
         password,
         &create_options,
         target_items,
+        resolver,
         false,
         MissingTimePolicy::default(),
         &mut out_archive,
