@@ -52,7 +52,23 @@ fn restore_legacy_freebsd_other(acl: &Acl, destination: FreeBsdAclKind) -> io::R
         .entries
         .iter()
         .any(|ace| ace.owner_type == OwnerType::Other);
+    let has_everyone = acl
+        .entries
+        .iter()
+        .any(|ace| ace.owner_type == OwnerType::Everyone);
+    if has_everyone && has_other {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "mixed Other and explicit Everyone in ACL",
+        ));
+    }
     if acl.platform != AcePlatform::FreeBSD {
+        if destination == FreeBsdAclKind::Posix1e && has_everyone {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "NFSv4 Everyone cannot be restored as POSIX.1e Other",
+            ));
+        }
         if destination == FreeBsdAclKind::Nfs4 && has_other {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -69,12 +85,13 @@ fn restore_legacy_freebsd_other(acl: &Acl, destination: FreeBsdAclKind) -> io::R
                 .permission
                 .intersects(Permission::READ | Permission::WRITE)
     });
-    let nfs4 = acl.entries.iter().any(|ace| {
-        !ace.allow
-            || !(ace.flags - Flag::DEFAULT).is_empty()
-            || !(ace.permission - (Permission::READ | Permission::WRITE | Permission::EXECUTE))
-                .is_empty()
-    });
+    let nfs4 = has_everyone
+        || acl.entries.iter().any(|ace| {
+            !ace.allow
+                || !(ace.flags - Flag::DEFAULT).is_empty()
+                || !(ace.permission - (Permission::READ | Permission::WRITE | Permission::EXECUTE))
+                    .is_empty()
+        });
     let reason = match (posix, nfs4, destination) {
         (true, true, _) => "mixed POSIX.1e and NFSv4 evidence in FreeBSD ACL",
         (true, false, FreeBsdAclKind::Nfs4) => "FreeBSD POSIX.1e ACL cannot be restored as NFSv4",
@@ -341,7 +358,7 @@ impl Into<Ace> for exacl::AclEntry {
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                 exacl::AclEntryKind::Other => OwnerType::Other,
                 #[cfg(target_os = "freebsd")]
-                exacl::AclEntryKind::Everyone => OwnerType::Other,
+                exacl::AclEntryKind::Everyone => OwnerType::Everyone,
                 exacl::AclEntryKind::Unknown => panic!("Unknown acl owner"),
             },
             allow: self.allow,
@@ -376,6 +393,12 @@ impl Into<exacl::AclEntry> for Ace {
             OwnerType::Other => (exacl::AclEntryKind::Group, "everyone".into()),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             OwnerType::Other => (exacl::AclEntryKind::Other, String::new()),
+            #[cfg(target_os = "freebsd")]
+            OwnerType::Everyone => (exacl::AclEntryKind::Everyone, String::new()),
+            #[cfg(target_os = "linux")]
+            OwnerType::Everyone => (exacl::AclEntryKind::Other, String::new()),
+            #[cfg(target_os = "macos")]
+            OwnerType::Everyone => (exacl::AclEntryKind::Group, "everyone".into()),
         };
         let mut perms = exacl::Perm::empty();
         if slf.permission.contains(Permission::READ) {
@@ -587,6 +610,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn does_not_reinterpret_an_explicit_everyone() {
+        let acl = Acl {
+            platform: AcePlatform::FreeBSD,
+            entries: vec![":e::allow:x".parse().unwrap()],
+        };
+        assert!(!restore_legacy_freebsd_other(&acl, FreeBsdAclKind::Nfs4).unwrap());
+        let err = restore_legacy_freebsd_other(&acl, FreeBsdAclKind::Posix1e).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("NFSv4 ACL"));
+
+        let mixed = Acl {
+            platform: AcePlatform::FreeBSD,
+            entries: vec![
+                ":o::allow:x".parse().unwrap(),
+                ":e::allow:x".parse().unwrap(),
+            ],
+        };
+        let err = restore_legacy_freebsd_other(&mixed, FreeBsdAclKind::Nfs4).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            err.to_string()
+                .contains("mixed Other and explicit Everyone")
+        );
     }
 
     #[test]
