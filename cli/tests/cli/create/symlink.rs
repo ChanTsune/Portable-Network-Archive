@@ -708,3 +708,53 @@ fn follow_command_links_uses_target_identity() {
         ]
     );
 }
+
+/// Precondition: A directory contains dangling links with different names and timestamps.
+/// Action: Follow links while applying path, ignore, and modification-time filters.
+/// Expectation: Only matching link paths are kept, regardless of their missing target.
+#[cfg(unix)]
+#[test]
+fn broken_symlinks_respect_filters_when_followed() {
+    setup();
+    let source = Path::new("broken_symlink_filters/source");
+    init_broken_resource(source);
+    fs::write(source.join(".gitignore"), "ignored\n.gitignore\n").unwrap();
+    for name in ["ignored", "old", "keep"] {
+        pna::fs::symlink(Path::new("missing.txt"), source.join(name)).unwrap();
+    }
+    let old = filetime::FileTime::from_unix_time(946684800, 0);
+    filetime::set_symlink_file_times(source.join("old"), old, old).unwrap();
+
+    let output = "broken_symlink_filters/archive.pna";
+    cli::Cli::try_parse_from([
+        "pna",
+        "--quiet",
+        "c",
+        "-f",
+        output,
+        "--overwrite",
+        "--unstable",
+        "--follow-links",
+        "--no-keep-dir",
+        "--gitignore",
+        "--exclude",
+        "broken.txt",
+        "--exclude",
+        "broken_symlink_filters/source/broken_link",
+        "--exclude",
+        "missing.txt",
+        "--newer-mtime",
+        "2001-01-01T00:00:00Z",
+        "broken_symlink_filters/source",
+    ])
+    .unwrap()
+    .execute()
+    .unwrap();
+
+    let mut names = Vec::new();
+    archive::for_each_entry(output, |entry| {
+        names.push(entry.header().path().to_string());
+    })
+    .unwrap();
+    assert_eq!(names, ["broken_symlink_filters/source/keep"]);
+}
