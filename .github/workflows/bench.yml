@@ -16,7 +16,7 @@ on:
       - ".github/actions/**"
       - ".github/workflows/bench.yml"
   pull_request:
-    branches: ["*"]
+    branches: ["**"]
     paths:
       - "lib/**"
       - "pna/**"
