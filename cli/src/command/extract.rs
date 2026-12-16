@@ -1884,21 +1884,20 @@ fn restore_acls(
         windows
     ))]
     if let AclStrategy::Always = acl_strategy {
-        use crate::chunk::{AcePlatform, Acl, acl_convert_current_platform};
+        use crate::chunk::{AcePlatform, Acl};
         use itertools::Itertools;
 
         let platform = AcePlatform::CURRENT;
         if let Some((platform, acl)) = acls.into_iter().find_or_first(|(p, _)| p.eq(&platform))
             && !acl.is_empty()
         {
-            match utils::acl::set_facl(
-                path,
-                acl_convert_current_platform(Acl {
-                    platform,
-                    entries: acl,
-                }),
-                follow_links,
-            ) {
+            let acl = Acl {
+                platform,
+                entries: acl,
+            };
+            #[cfg(not(target_os = "freebsd"))]
+            let acl = crate::chunk::acl_convert_current_platform(acl);
+            match utils::acl::set_facl(path, acl, follow_links) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::Unsupported => {
                     log::warn!(
