@@ -124,7 +124,40 @@ fn freebsd_acl_entries(acl: Acl, destination: FreeBsdAclKind) -> io::Result<Vec<
         }
         entries.push(entry);
     }
+    validate_freebsd_acl_entries(&entries, destination)?;
     Ok(entries)
+}
+
+#[cfg(target_os = "freebsd")]
+fn validate_freebsd_acl_entries(
+    entries: &[exacl::AclEntry],
+    destination: FreeBsdAclKind,
+) -> io::Result<()> {
+    for (index, entry) in entries.iter().enumerate() {
+        let reason = match destination {
+            FreeBsdAclKind::Nfs4 if entry.kind == exacl::AclEntryKind::Mask => {
+                "POSIX.1e mask has no NFSv4 equivalent"
+            }
+            FreeBsdAclKind::Nfs4 if entry.flags.contains(exacl::Flag::DEFAULT) => {
+                "POSIX.1e default ACL cannot be represented as NFSv4 inheritance"
+            }
+            FreeBsdAclKind::Posix1e if !entry.allow => {
+                "NFSv4 deny ACE cannot be represented by POSIX.1e"
+            }
+            FreeBsdAclKind::Posix1e if entry.flags.intersects(exacl::Flag::NFS4_SPECIFIC) => {
+                "NFSv4 inheritance flags have no POSIX.1e equivalent"
+            }
+            FreeBsdAclKind::Posix1e if entry.perms.intersects(exacl::Perm::NFS4_SPECIFIC) => {
+                "NFSv4-specific rights have no POSIX.1e equivalent"
+            }
+            _ => continue,
+        };
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("FreeBSD {destination:?} ACL cannot represent ACE {index}: {reason}"),
+        ));
+    }
+    Ok(())
 }
 
 fn acl_option(follow_links: bool) -> Option<exacl::AclOption> {
@@ -636,6 +669,59 @@ mod tests {
             err.to_string()
                 .contains("mixed Other and explicit Everyone")
         );
+    }
+
+    #[cfg(target_os = "freebsd")]
+    #[test]
+    fn rejects_unrepresentable_native_acl_entries() {
+        use FreeBsdAclKind::{Nfs4, Posix1e};
+        use exacl::{AclEntry, AclEntryKind, Flag, Perm};
+
+        let owner = AclEntry::allow_user("", Perm::EXECUTE, None);
+        let cases = [
+            (
+                Nfs4,
+                AclEntry::allow_mask(Perm::EXECUTE, None),
+                "POSIX.1e mask has no NFSv4 equivalent",
+            ),
+            (
+                Nfs4,
+                AclEntry::allow_user("", Perm::EXECUTE, Flag::DEFAULT),
+                "POSIX.1e default ACL cannot be represented as NFSv4 inheritance",
+            ),
+            (
+                Posix1e,
+                AclEntry::deny_user("", Perm::EXECUTE, None),
+                "NFSv4 deny ACE cannot be represented by POSIX.1e",
+            ),
+            (
+                Posix1e,
+                AclEntry::allow_user("", Perm::EXECUTE, Flag::FILE_INHERIT),
+                "NFSv4 inheritance flags have no POSIX.1e equivalent",
+            ),
+            (
+                Posix1e,
+                AclEntry {
+                    kind: AclEntryKind::Everyone,
+                    name: String::new(),
+                    perms: Perm::READ_DATA | Perm::WRITE_DATA,
+                    flags: Flag::empty(),
+                    allow: true,
+                },
+                "NFSv4-specific rights have no POSIX.1e equivalent",
+            ),
+        ];
+        for (destination, ace, reason) in cases {
+            let err = validate_freebsd_acl_entries(&[owner.clone(), ace], destination).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(
+                err.to_string(),
+                format!("FreeBSD {destination:?} ACL cannot represent ACE 1: {reason}"),
+            );
+        }
+        for destination in [Posix1e, Nfs4] {
+            validate_freebsd_acl_entries(std::slice::from_ref(&owner), destination).unwrap();
+        }
     }
 
     #[test]
