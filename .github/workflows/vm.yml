@@ -14,7 +14,7 @@ on:
       - "rust-toolchain.toml"
       - ".github/workflows/vm.yml"
   pull_request:
-    branches: ["*"]
+    branches: ["**"]
     paths:
       - "lib/**"
       - "pna/**"
