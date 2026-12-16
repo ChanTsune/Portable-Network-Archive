@@ -71,7 +71,11 @@ fn assert_archive_acl(case: &RestoreAclCase) {
         .stdout(expected_acl_dump(case));
 }
 
-fn extract_archive(case: &RestoreAclCase, out_dir: &str, keep_acl: bool) {
+fn extract_archive(
+    case: &RestoreAclCase,
+    out_dir: &str,
+    keep_acl: bool,
+) -> assert_cmd::assert::Assert {
     let mut args = vec![
         "--quiet",
         "x",
@@ -84,7 +88,7 @@ fn extract_archive(case: &RestoreAclCase, out_dir: &str, keep_acl: bool) {
     if keep_acl {
         args.extend(["--keep-acl", "--unstable"]);
     }
-    cargo_bin_cmd!("pna").args(args).assert().success();
+    cargo_bin_cmd!("pna").args(args).assert()
 }
 
 fn assert_extracted_payload_matches_baseline(baseline_path: &Path, keep_acl_path: &Path) {
@@ -217,7 +221,7 @@ fn assert_ace_line(line: &str, owner_prefix: &str, permission_suffix: &str) {
     );
 }
 
-fn assert_restore_acl(case: RestoreAclCase) {
+fn assert_restore_acl(case: RestoreAclCase, _nfs4_error: &str) {
     setup();
     TestResources::extract_in(case.archive, ".").unwrap();
     assert_archive_acl(&case);
@@ -225,10 +229,18 @@ fn assert_restore_acl(case: RestoreAclCase) {
     let archive_stem = case.archive.trim_end_matches(".pna");
     let baseline_dir = format!("{archive_stem}/baseline");
     let keep_acl_dir = format!("{archive_stem}/keep-acl");
-    extract_archive(&case, &baseline_dir, false);
-    extract_archive(&case, &keep_acl_dir, true);
-
+    extract_archive(&case, &baseline_dir, false).success();
     let baseline_path = Path::new(&baseline_dir).join(case.entry);
+    let result = extract_archive(&case, &keep_acl_dir, true);
+    #[cfg(target_os = "freebsd")]
+    if native_acl_is_nfs4(&baseline_path) {
+        result
+            .failure()
+            .stderr(predicates::str::contains(_nfs4_error));
+        return;
+    }
+    result.success();
+
     let keep_acl_path = Path::new(&keep_acl_dir).join(case.entry);
     assert_extracted_payload_matches_baseline(&baseline_path, &keep_acl_path);
 
@@ -240,65 +252,80 @@ fn assert_restore_acl(case: RestoreAclCase) {
 
 /// Precondition: A Windows ACL fixture archive is available.
 /// Action: Inspect its ACL dump, extract it with `--keep-acl`, and verify the payload fixture.
-/// Expectation: The Windows ACL metadata remains readable and extraction preserves the file bytes.
+/// Expectation: The ACL stays readable and is restored only where it can be represented.
 #[test]
 fn extract_windows_acl() {
-    assert_restore_acl(RestoreAclCase {
-        archive: "windows_acl.pna",
-        entry: "windows_acl.txt",
-        platform: "windows",
-        acl_entry: WINDOWS_ACL_ENTRY,
-    });
+    assert_restore_acl(
+        RestoreAclCase {
+            archive: "windows_acl.pna",
+            entry: "windows_acl.txt",
+            platform: "windows",
+            acl_entry: WINDOWS_ACL_ENTRY,
+        },
+        "non-native Other cannot be restored on FreeBSD NFSv4",
+    );
 }
 
 /// Precondition: A Linux ACL fixture archive is available.
 /// Action: Inspect its ACL dump, extract it with `--keep-acl`, and round-trip ACLs on Linux.
-/// Expectation: The Linux ACL entries are present, the payload is preserved, and native ACL capture still works on Linux.
+/// Expectation: The ACL stays readable and POSIX Other is never treated as NFSv4 Everyone.
 #[test]
 fn extract_linux_acl() {
-    assert_restore_acl(RestoreAclCase {
-        archive: "linux_acl.pna",
-        entry: "linux_acl.txt",
-        platform: "linux",
-        acl_entry: ":u::allow:r|w|x\n:g::allow:r|w\n:o::allow:r",
-    });
+    assert_restore_acl(
+        RestoreAclCase {
+            archive: "linux_acl.pna",
+            entry: "linux_acl.txt",
+            platform: "linux",
+            acl_entry: ":u::allow:r|w|x\n:g::allow:r|w\n:o::allow:r",
+        },
+        "non-FreeBSD Other cannot be restored as NFSv4 Everyone",
+    );
 }
 
 /// Precondition: A macOS ACL fixture archive is available.
 /// Action: Inspect its ACL dump, extract it with `--keep-acl`, and round-trip ACLs on macOS.
-/// Expectation: The macOS ACL entries are present, the payload is preserved, and native ACL capture still works on macOS.
+/// Expectation: The ACL stays readable and is restored only where it can be represented.
 #[test]
 fn extract_macos_acl() {
-    assert_restore_acl(RestoreAclCase {
-        archive: "macos_acl.pna",
-        entry: "macos_acl.txt",
-        platform: "macos",
-        acl_entry: ":g:everyone:allow:r|w|x|delete|append",
-    });
+    assert_restore_acl(
+        RestoreAclCase {
+            archive: "macos_acl.pna",
+            entry: "macos_acl.txt",
+            platform: "macos",
+            acl_entry: ":g:everyone:allow:r|w|x|delete|append",
+        },
+        "non-native Other cannot be restored on FreeBSD NFSv4",
+    );
 }
 
 /// Precondition: A FreeBSD ACL fixture archive is available.
 /// Action: Inspect its ACL dump, extract it with `--keep-acl`, and round-trip ACLs on FreeBSD.
-/// Expectation: The FreeBSD ACL entries are present, the payload is preserved, and native ACL capture still works on FreeBSD.
+/// Expectation: The ACL stays readable and POSIX Other is never treated as NFSv4 Everyone.
 #[test]
 fn extract_freebsd_acl() {
-    assert_restore_acl(RestoreAclCase {
-        archive: "freebsd_acl.pna",
-        entry: "freebsd_acl.txt",
-        platform: "freebsd",
-        acl_entry: ":u::allow:r|w|x\n:g::allow:r|w\n:o::allow:r",
-    });
+    assert_restore_acl(
+        RestoreAclCase {
+            archive: "freebsd_acl.pna",
+            entry: "freebsd_acl.txt",
+            platform: "freebsd",
+            acl_entry: ":u::allow:r|w|x\n:g::allow:r|w\n:o::allow:r",
+        },
+        "FreeBSD POSIX.1e ACL cannot be restored as NFSv4",
+    );
 }
 
 /// Precondition: A generic ACL fixture archive without a platform tag is available.
 /// Action: Inspect its ACL dump, extract it with `--keep-acl`, and round-trip ACLs on ACL-capable platforms.
-/// Expectation: The generic ACL metadata remains readable, extraction preserves the payload, and native ACL capture reflects the converted ACL.
+/// Expectation: The ACL stays readable and its Other principal is not guessed on NFSv4.
 #[test]
 fn extract_generic_acl() {
-    assert_restore_acl(RestoreAclCase {
-        archive: "generic_acl.pna",
-        entry: "generic_acl.txt",
-        platform: "",
-        acl_entry: ":u::allow:r|w|x\n:g::allow:r|w\n:o::allow:r",
-    });
+    assert_restore_acl(
+        RestoreAclCase {
+            archive: "generic_acl.pna",
+            entry: "generic_acl.txt",
+            platform: "",
+            acl_entry: ":u::allow:r|w|x\n:g::allow:r|w\n:o::allow:r",
+        },
+        "non-FreeBSD Other cannot be restored as NFSv4 Everyone",
+    );
 }
