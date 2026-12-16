@@ -22,6 +22,8 @@ mod diff;
 mod encrypt;
 mod extract;
 mod flag_pairs;
+#[cfg(target_os = "freebsd")]
+mod freebsd_acl;
 mod hardlink;
 mod keep_acl;
 mod keep_all;
