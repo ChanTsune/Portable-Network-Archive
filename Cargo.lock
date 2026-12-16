@@ -1845,7 +1845,7 @@ dependencies = [
 
 [[package]]
 name = "portable-network-archive"
-version = "0.41.3"
+version = "0.41.4"
 dependencies = [
  "anstream",
  "anyhow",
