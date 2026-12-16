@@ -119,6 +119,7 @@ jobs:
             mount_option: none
     env:
       PNA_TEST_REQUIRE: root,xattr
+      PNA_TEST_FREEBSD_ACL_KIND: ${{ matrix.acl }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,7 +129,7 @@ jobs:
         uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         with:
           release: "${{ matrix.release }}"
-          envs: "RUST_BACKTRACE PNA_TEST_REQUIRE"
+          envs: "RUST_BACKTRACE PNA_TEST_REQUIRE PNA_TEST_FREEBSD_ACL_KIND"
           copyback: false
           disable-cache: true
           usesh: true

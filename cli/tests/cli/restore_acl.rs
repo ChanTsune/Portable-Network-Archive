@@ -98,6 +98,14 @@ fn assert_extracted_payload_matches_baseline(baseline_path: &Path, keep_acl_path
     );
 }
 
+#[cfg(target_os = "freebsd")]
+pub(super) fn native_acl_is_nfs4(path: &Path) -> bool {
+    exacl::getfacl(path, None)
+        .unwrap()
+        .iter()
+        .any(|entry| entry.kind == exacl::AclEntryKind::Everyone)
+}
+
 fn assert_current_platform_acl_roundtrip(case: &RestoreAclCase, out_dir: &Path) {
     let current_platform = current_platform();
 
