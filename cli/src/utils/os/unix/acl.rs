@@ -9,7 +9,7 @@ unsafe extern "C" {
 }
 
 /// FreeBSD selects the ACL model per filesystem, not per OS.
-#[cfg(target_os = "freebsd")]
+#[cfg(any(test, target_os = "freebsd"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FreeBsdAclKind {
     Posix1e,
@@ -46,6 +46,70 @@ pub(crate) fn freebsd_acl_kind(path: &Path, follow_links: bool) -> io::Result<Fr
     }
 }
 
+#[cfg(any(test, target_os = "freebsd"))]
+fn restore_legacy_freebsd_other(acl: &Acl, destination: FreeBsdAclKind) -> io::Result<bool> {
+    let has_other = acl
+        .entries
+        .iter()
+        .any(|ace| ace.owner_type == OwnerType::Other);
+    if acl.platform != AcePlatform::FreeBSD {
+        if destination == FreeBsdAclKind::Nfs4 && has_other {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "non-FreeBSD Other cannot be restored as NFSv4 Everyone",
+            ));
+        }
+        return Ok(false);
+    }
+
+    let posix = acl.entries.iter().any(|ace| {
+        ace.owner_type == OwnerType::Mask
+            || ace.flags.contains(Flag::DEFAULT)
+            || ace
+                .permission
+                .intersects(Permission::READ | Permission::WRITE)
+    });
+    let nfs4 = acl.entries.iter().any(|ace| {
+        !ace.allow
+            || !(ace.flags - Flag::DEFAULT).is_empty()
+            || !(ace.permission - (Permission::READ | Permission::WRITE | Permission::EXECUTE))
+                .is_empty()
+    });
+    let reason = match (posix, nfs4, destination) {
+        (true, true, _) => "mixed POSIX.1e and NFSv4 evidence in FreeBSD ACL",
+        (true, false, FreeBsdAclKind::Nfs4) => "FreeBSD POSIX.1e ACL cannot be restored as NFSv4",
+        (false, true, FreeBsdAclKind::Posix1e) => {
+            "FreeBSD NFSv4 ACL cannot be restored as POSIX.1e"
+        }
+        (false, false, FreeBsdAclKind::Nfs4) if has_other => {
+            "cannot determine whether FreeBSD Other is a legacy NFSv4 Everyone"
+        }
+        _ => return Ok(nfs4 && has_other),
+    };
+    Err(io::Error::new(io::ErrorKind::InvalidInput, reason))
+}
+
+#[cfg(target_os = "freebsd")]
+fn freebsd_acl_entries(acl: Acl, destination: FreeBsdAclKind) -> io::Result<Vec<exacl::AclEntry>> {
+    let restore_everyone = restore_legacy_freebsd_other(&acl, destination)?;
+    let acl = crate::chunk::acl_convert_current_platform(acl);
+    let mut entries = Vec::with_capacity(acl.entries.len());
+    for ace in acl.entries {
+        let legacy_other = restore_everyone && ace.owner_type == OwnerType::Other;
+        let mut entry: exacl::AclEntry = ace.into();
+        if legacy_other {
+            entry.kind = exacl::AclEntryKind::Everyone;
+        } else if destination == FreeBsdAclKind::Nfs4 && entry.kind == exacl::AclEntryKind::Other {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "non-native Other cannot be restored on FreeBSD NFSv4",
+            ));
+        }
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
 fn acl_option(follow_links: bool) -> Option<exacl::AclOption> {
     (!follow_links).then_some(exacl::AclOption::SYMLINK_ACL)
 }
@@ -56,8 +120,13 @@ pub fn set_facl<P: AsRef<Path>>(path: P, acl: Acl, follow_links: bool) -> io::Re
     if !follow_links && path.symlink_metadata()?.file_type().is_symlink() {
         return Ok(());
     }
+    #[cfg(target_os = "freebsd")]
+    let native_kind = freebsd_acl_kind(path, follow_links)?;
+    #[cfg(not(target_os = "freebsd"))]
     let mut acl_entries: Vec<exacl::AclEntry> =
         acl.entries.into_iter().map(Into::into).collect::<Vec<_>>();
+    #[cfg(target_os = "freebsd")]
+    let mut acl_entries = freebsd_acl_entries(acl, native_kind)?;
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::fs::MetadataExt;
@@ -82,8 +151,12 @@ pub fn set_facl<P: AsRef<Path>>(path: P, acl: Acl, follow_links: bool) -> io::Re
             })
             .collect();
     }
+    #[cfg(target_os = "linux")]
+    let needs_posix_entries = true;
+    #[cfg(target_os = "freebsd")]
+    let needs_posix_entries = native_kind == FreeBsdAclKind::Posix1e;
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    {
+    if needs_posix_entries {
         let mut exist_user = false;
         let mut exist_group = false;
         let mut exist_other = false;
@@ -405,6 +478,116 @@ impl Into<exacl::AclEntry> for Ace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks_dialect_before_restoring_legacy_other() {
+        use FreeBsdAclKind::{Nfs4, Posix1e};
+        let cases = [
+            (
+                AcePlatform::FreeBSD,
+                &[":o::allow:x", ":u::allow:read_data"][..],
+                Nfs4,
+                Ok(true),
+            ),
+            (
+                AcePlatform::FreeBSD,
+                &[":g::allow:write_data", ":o::allow:x"][..],
+                Nfs4,
+                Ok(true),
+            ),
+            (
+                AcePlatform::FreeBSD,
+                &["file_inherit:o::allow:x"][..],
+                Nfs4,
+                Ok(true),
+            ),
+            (AcePlatform::FreeBSD, &[":o::deny:x"][..], Nfs4, Ok(true)),
+            (
+                AcePlatform::FreeBSD,
+                &[":o::allow:x"][..],
+                Nfs4,
+                Err("cannot determine"),
+            ),
+            (
+                AcePlatform::FreeBSD,
+                &[":o::allow:x"][..],
+                Posix1e,
+                Ok(false),
+            ),
+            (
+                AcePlatform::FreeBSD,
+                &[":o::allow:r|w|x"][..],
+                Posix1e,
+                Ok(false),
+            ),
+            (
+                AcePlatform::FreeBSD,
+                &[":o::allow:r|w|x"][..],
+                Nfs4,
+                Err("POSIX.1e ACL"),
+            ),
+            (
+                AcePlatform::FreeBSD,
+                &[":m::allow:x", ":o::allow:x"][..],
+                Nfs4,
+                Err("POSIX.1e ACL"),
+            ),
+            (
+                AcePlatform::FreeBSD,
+                &["default:u::allow:x", ":o::allow:x"][..],
+                Nfs4,
+                Err("POSIX.1e ACL"),
+            ),
+            (
+                AcePlatform::FreeBSD,
+                &[":u::allow:r", ":o::allow:read_data"][..],
+                Nfs4,
+                Err("mixed"),
+            ),
+            (
+                AcePlatform::FreeBSD,
+                &["default:u::allow:x", ":o::deny:x"][..],
+                Posix1e,
+                Err("mixed"),
+            ),
+            (
+                AcePlatform::FreeBSD,
+                &[":u::allow:read_data", ":o::allow:x"][..],
+                Posix1e,
+                Err("NFSv4 ACL"),
+            ),
+            (
+                AcePlatform::General,
+                &[":o::allow:x", ":u::allow:read_data"][..],
+                Nfs4,
+                Err("non-FreeBSD"),
+            ),
+            (
+                AcePlatform::Linux,
+                &[":o::allow:x"][..],
+                Nfs4,
+                Err("non-FreeBSD"),
+            ),
+        ];
+        for (platform, records, destination, expected) in cases {
+            let acl = Acl {
+                platform,
+                entries: records
+                    .iter()
+                    .map(|record| record.parse().unwrap())
+                    .collect(),
+            };
+            let actual = restore_legacy_freebsd_other(&acl, destination);
+            match expected {
+                Ok(value) => assert_eq!(actual.unwrap(), value, "{records:?}"),
+                Err(message) => {
+                    let err = actual.unwrap_err();
+                    assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{records:?}");
+                    assert!(err.to_string().contains(message), "{records:?}: {err}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn ace_mutual_convert() {
