@@ -20,7 +20,7 @@ on:
       - '.github/scripts/bsdtar-xfail-baseline.json'
       - '.github/scripts/test_jsonify_bsdtar_output.py'
   pull_request:
-    branches: ["*"]
+    branches: ["**"]
     paths:
       - 'cli/src/**'
       - 'cli/Cargo.toml'
