@@ -35,46 +35,14 @@ use crate::{
 };
 use std::{
     borrow::Cow,
-    convert::Infallible,
     io::{self, Read},
 };
 
 mod private {
     use super::*;
 
-    pub trait EntryChunkSink {
-        type Error;
-
-        fn write_chunk<C>(&mut self, chunk: C) -> Result<(), Self::Error>
-        where
-            C: Chunk + Into<RawChunk>;
-    }
-
     pub trait SealedEntryExt {
-        /// Emits every chunk of this entry in wire order.
-        fn write_chunks_to<S: EntryChunkSink>(self, sink: &mut S) -> Result<(), S::Error>;
-
-        fn into_chunks(self) -> Vec<RawChunk>
-        where
-            Self: Sized,
-        {
-            let mut sink = RawChunkCollector(Vec::new());
-            self.write_chunks_to(&mut sink)
-                .expect("raw chunk collection is infallible");
-            sink.0
-        }
-
-        fn write_in<W: WriteChunk>(self, writer: &mut W) -> io::Result<usize>
-        where
-            Self: Sized,
-        {
-            let mut sink = EntryChunkWriter {
-                writer,
-                written_len: 0,
-            };
-            self.write_chunks_to(&mut sink)?;
-            Ok(sink.written_len)
-        }
+        fn write_in<W: WriteChunk>(self, writer: &mut W) -> io::Result<usize>;
     }
 }
 
@@ -85,116 +53,73 @@ pub trait Entry: SealedEntryExt {}
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
 pub(crate) struct RawEntry<T = Vec<u8>>(pub(crate) Vec<RawChunk<T>>);
 
-struct RawChunkCollector(Vec<RawChunk>);
-
-impl EntryChunkSink for RawChunkCollector {
-    type Error = Infallible;
-
-    #[inline]
-    fn write_chunk<C>(&mut self, chunk: C) -> Result<(), Self::Error>
-    where
-        C: Chunk + Into<RawChunk>,
-    {
-        self.0.push(chunk.into());
-        Ok(())
-    }
-}
-
-struct EntryChunkWriter<'w, W> {
-    writer: &'w mut W,
-    written_len: usize,
-}
-
-impl<W: WriteChunk> EntryChunkSink for EntryChunkWriter<'_, W> {
-    type Error = io::Error;
-
-    #[inline]
-    fn write_chunk<C>(&mut self, chunk: C) -> Result<(), Self::Error>
-    where
-        C: Chunk + Into<RawChunk>,
-    {
-        self.written_len += self.writer.write_chunk(chunk)?;
-        Ok(())
-    }
-}
-
-fn try_for_each_metadata_facet<E>(
-    metadata: &Metadata,
-    mut f: impl FnMut(ChunkType, Cow<[u8]>) -> Result<(), E>,
-) -> Result<(), E> {
-    if let Some(value) = metadata.created {
-        let (seconds, nanos) = value.to_seconds_nanos();
-        f(ChunkType::cTIM, Cow::Borrowed(&seconds.to_be_bytes()))?;
-        if nanos != 0 {
-            f(ChunkType::cTNS, Cow::Borrowed(&nanos.to_be_bytes()))?;
-        }
-    }
-    if let Some(value) = metadata.modified {
-        let (seconds, nanos) = value.to_seconds_nanos();
-        f(ChunkType::mTIM, Cow::Borrowed(&seconds.to_be_bytes()))?;
-        if nanos != 0 {
-            f(ChunkType::mTNS, Cow::Borrowed(&nanos.to_be_bytes()))?;
-        }
-    }
-    if let Some(value) = metadata.accessed {
-        let (seconds, nanos) = value.to_seconds_nanos();
-        f(ChunkType::aTIM, Cow::Borrowed(&seconds.to_be_bytes()))?;
-        if nanos != 0 {
-            f(ChunkType::aTNS, Cow::Borrowed(&nanos.to_be_bytes()))?;
-        }
-    }
-    if let Some(value) = metadata.owner_uid {
-        f(ChunkType::fUId, Cow::Borrowed(&value.to_bytes()))?;
-    }
-    if let Some(value) = metadata.owner_gid {
-        f(ChunkType::fGId, Cow::Borrowed(&value.to_bytes()))?;
-    }
-    if let Some(value) = &metadata.owner_user_name {
-        f(ChunkType::fONm, Cow::Owned(value.to_bytes()))?;
-    }
-    if let Some(value) = &metadata.owner_group_name {
-        f(ChunkType::fGNm, Cow::Owned(value.to_bytes()))?;
-    }
-    if let Some(value) = &metadata.owner_user_sid {
-        f(ChunkType::fOSi, Cow::Owned(value.to_bytes()))?;
-    }
-    if let Some(value) = &metadata.owner_group_sid {
-        f(ChunkType::fGSi, Cow::Owned(value.to_bytes()))?;
-    }
-    if let Some(value) = metadata.permission_mode {
-        f(ChunkType::fMOd, Cow::Borrowed(&value.to_bytes()))?;
-    }
-    if let Some(value) = metadata.link_target_type {
-        f(ChunkType::fLTP, Cow::Borrowed(&value.to_bytes()))?;
-    }
-    for value in &metadata.xattrs {
-        f(ChunkType::xATR, Cow::Owned(value.to_bytes()))?;
-    }
-    Ok(())
-}
-
 pub(crate) fn write_metadata_facets<W: WriteChunk>(
     writer: &mut W,
     metadata: &Metadata,
 ) -> io::Result<usize> {
-    let mut total = 0;
-    try_for_each_metadata_facet(metadata, |ty, data| {
-        total += writer.write_chunk((ty, data))?;
-        Ok::<(), io::Error>(())
-    })?;
-    Ok(total)
+    let mut written = 0;
+    if let Some(value) = metadata.created {
+        let (seconds, nanos) = value.to_seconds_nanos();
+        written += writer.write_chunk((ChunkType::cTIM, seconds.to_be_bytes()))?;
+        if nanos != 0 {
+            written += writer.write_chunk((ChunkType::cTNS, nanos.to_be_bytes()))?;
+        }
+    }
+    if let Some(value) = metadata.modified {
+        let (seconds, nanos) = value.to_seconds_nanos();
+        written += writer.write_chunk((ChunkType::mTIM, seconds.to_be_bytes()))?;
+        if nanos != 0 {
+            written += writer.write_chunk((ChunkType::mTNS, nanos.to_be_bytes()))?;
+        }
+    }
+    if let Some(value) = metadata.accessed {
+        let (seconds, nanos) = value.to_seconds_nanos();
+        written += writer.write_chunk((ChunkType::aTIM, seconds.to_be_bytes()))?;
+        if nanos != 0 {
+            written += writer.write_chunk((ChunkType::aTNS, nanos.to_be_bytes()))?;
+        }
+    }
+    if let Some(value) = metadata.owner_uid {
+        written += writer.write_chunk((ChunkType::fUId, value.to_bytes()))?;
+    }
+    if let Some(value) = metadata.owner_gid {
+        written += writer.write_chunk((ChunkType::fGId, value.to_bytes()))?;
+    }
+    if let Some(value) = &metadata.owner_user_name {
+        written += writer.write_chunk((ChunkType::fONm, value.to_bytes()))?;
+    }
+    if let Some(value) = &metadata.owner_group_name {
+        written += writer.write_chunk((ChunkType::fGNm, value.to_bytes()))?;
+    }
+    if let Some(value) = &metadata.owner_user_sid {
+        written += writer.write_chunk((ChunkType::fOSi, value.to_bytes()))?;
+    }
+    if let Some(value) = &metadata.owner_group_sid {
+        written += writer.write_chunk((ChunkType::fGSi, value.to_bytes()))?;
+    }
+    if let Some(value) = metadata.permission_mode {
+        written += writer.write_chunk((ChunkType::fMOd, value.to_bytes()))?;
+    }
+    if let Some(value) = metadata.link_target_type {
+        written += writer.write_chunk((ChunkType::fLTP, value.to_bytes()))?;
+    }
+    for value in &metadata.xattrs {
+        written += writer.write_chunk((ChunkType::xATR, value.to_bytes()))?;
+    }
+    Ok(written)
 }
 
 impl<T> SealedEntryExt for RawEntry<T>
 where
-    RawChunk<T>: Chunk + Into<RawChunk>,
+    RawChunk<T>: Chunk,
 {
     #[inline]
-    fn write_chunks_to<S: EntryChunkSink>(self, sink: &mut S) -> Result<(), S::Error> {
+    fn write_in<W: WriteChunk>(self, writer: &mut W) -> io::Result<usize> {
+        let mut written = 0;
         for chunk in self.0 {
-            sink.write_chunk(chunk)?;
+            written += writer.write_chunk(chunk)?;
         }
-        Ok(())
+        Ok(written)
     }
 }
 
@@ -331,10 +256,10 @@ where
     SolidEntry<T>: SealedEntryExt,
 {
     #[inline]
-    fn write_chunks_to<S: EntryChunkSink>(self, sink: &mut S) -> Result<(), S::Error> {
+    fn write_in<W: WriteChunk>(self, writer: &mut W) -> io::Result<usize> {
         match self {
-            Self::Normal(r) => r.write_chunks_to(sink),
-            Self::Solid(s) => s.write_chunks_to(sink),
+            Self::Normal(r) => r.write_in(writer),
+            Self::Solid(s) => s.write_in(writer),
         }
     }
 }
@@ -511,22 +436,23 @@ pub struct SolidEntry<T = Vec<u8>> {
 
 impl<T> SealedEntryExt for SolidEntry<T>
 where
-    RawChunk<T>: Chunk + Into<RawChunk>,
-    (ChunkType, T): Chunk + Into<RawChunk>,
+    RawChunk<T>: Chunk,
+    (ChunkType, T): Chunk,
 {
     #[inline]
-    fn write_chunks_to<S: EntryChunkSink>(self, sink: &mut S) -> Result<(), S::Error> {
-        sink.write_chunk((ChunkType::SHED, self.header.to_bytes()))?;
+    fn write_in<W: WriteChunk>(self, writer: &mut W) -> io::Result<usize> {
+        let mut written = writer.write_chunk((ChunkType::SHED, self.header.to_bytes()))?;
         for extra_chunk in self.extra {
-            sink.write_chunk(extra_chunk)?;
+            written += writer.write_chunk(extra_chunk)?;
         }
         if let Some(phsf) = self.phsf {
-            sink.write_chunk((ChunkType::PHSF, phsf.into_bytes()))?;
+            written += writer.write_chunk((ChunkType::PHSF, phsf.into_bytes()))?;
         }
         for data in self.data {
-            sink.write_chunk((ChunkType::SDAT, data))?;
+            written += writer.write_chunk((ChunkType::SDAT, data))?;
         }
-        sink.write_chunk((ChunkType::SEND, []))
+        written += writer.write_chunk((ChunkType::SEND, []))?;
+        Ok(written)
     }
 }
 
@@ -1064,27 +990,28 @@ where
 
 impl<T> SealedEntryExt for NormalEntry<T>
 where
-    RawChunk<T>: Chunk + Into<RawChunk>,
-    (ChunkType, T): Chunk + Into<RawChunk>,
+    RawChunk<T>: Chunk,
+    (ChunkType, T): Chunk,
 {
     #[inline]
-    fn write_chunks_to<S: EntryChunkSink>(self, sink: &mut S) -> Result<(), S::Error> {
-        sink.write_chunk((ChunkType::FHED, self.header.to_bytes()))?;
+    fn write_in<W: WriteChunk>(self, writer: &mut W) -> io::Result<usize> {
+        let mut written = writer.write_chunk((ChunkType::FHED, self.header.to_bytes()))?;
         for extra_chunk in self.extra {
-            sink.write_chunk(extra_chunk)?;
+            written += writer.write_chunk(extra_chunk)?;
         }
         if let Some(raw_file_size) = self.metadata.raw_file_size {
             let bytes = raw_file_size.to_be_bytes();
-            sink.write_chunk((ChunkType::fSIZ, skip_while(&bytes, |i| *i == 0)))?;
+            written += writer.write_chunk((ChunkType::fSIZ, skip_while(&bytes, |i| *i == 0)))?;
         }
-        try_for_each_metadata_facet(&self.metadata, |ty, data| sink.write_chunk((ty, data)))?;
+        written += write_metadata_facets(writer, &self.metadata)?;
         if let Some(phsf) = self.phsf {
-            sink.write_chunk((ChunkType::PHSF, phsf.into_bytes()))?;
+            written += writer.write_chunk((ChunkType::PHSF, phsf.into_bytes()))?;
         }
         for data_chunk in self.data {
-            sink.write_chunk((ChunkType::FDAT, data_chunk))?;
+            written += writer.write_chunk((ChunkType::FDAT, data_chunk))?;
         }
-        sink.write_chunk((ChunkType::FEND, []))
+        written += writer.write_chunk((ChunkType::FEND, []))?;
+        Ok(written)
     }
 }
 
@@ -2074,23 +2001,48 @@ mod tests {
     }
 
     #[test]
-    fn ancillary_chunks_are_written_before_fdat() {
+    fn normal_entry_writes_metadata_in_wire_order() {
         let mut builder = FileEntryBuilder::new("f".into()).unwrap();
         builder.metadata(
             Metadata::new()
-                .with_created(Some(Duration::seconds(1)))
+                .with_created(Some(Duration::new(1, 2)))
+                .with_modified(Some(Duration::seconds(3)))
+                .with_accessed(Some(Duration::new(4, 5)))
+                .with_owner_uid(Some(OwnerUid::from(6)))
+                .with_owner_gid(Some(OwnerGid::from(7)))
+                .with_owner_user_name(Some(OwnerUserName::new("u").unwrap()))
+                .with_owner_group_name(Some(OwnerGroupName::new("g").unwrap()))
+                .with_owner_user_sid(Some(OwnerUserSid::new("S-1-5-18").unwrap()))
+                .with_owner_group_sid(Some(OwnerGroupSid::new("S-1-5-32-544").unwrap()))
                 .with_permission_mode(Some(PermissionMode::from(0o755)))
                 .with_xattrs(vec![sample_xattr()]),
         );
         builder.write_all(b"data").unwrap();
-        let entry = builder.build().unwrap();
-        let chunks = entry_chunks(entry);
+        let chunks = entry_chunks(builder.build().unwrap());
+        let chunks: Vec<_> = chunks.iter().map(|c| (c.ty(), c.data())).collect();
 
-        let fdat_pos = chunks.iter().position(|c| c.ty == ChunkType::FDAT).unwrap();
-        for ty in [ChunkType::cTIM, ChunkType::fMOd, ChunkType::xATR] {
-            let pos = chunks.iter().position(|c| c.ty == ty).unwrap();
-            assert!(pos < fdat_pos, "{ty:?} must appear before FDAT");
-        }
+        assert_eq!(
+            chunks,
+            [
+                (ChunkType::FHED, b"\0\0\0\0\0\x01f".as_slice()),
+                (ChunkType::fSIZ, b"\x04"),
+                (ChunkType::cTIM, b"\0\0\0\0\0\0\0\x01"),
+                (ChunkType::cTNS, b"\0\0\0\x02"),
+                (ChunkType::mTIM, b"\0\0\0\0\0\0\0\x03"),
+                (ChunkType::aTIM, b"\0\0\0\0\0\0\0\x04"),
+                (ChunkType::aTNS, b"\0\0\0\x05"),
+                (ChunkType::fUId, b"\0\0\0\0\0\0\0\x06"),
+                (ChunkType::fGId, b"\0\0\0\0\0\0\0\x07"),
+                (ChunkType::fONm, b"\x01u"),
+                (ChunkType::fGNm, b"\x01g"),
+                (ChunkType::fOSi, b"\x08S-1-5-18"),
+                (ChunkType::fGSi, b"\x0cS-1-5-32-544"),
+                (ChunkType::fMOd, b"\x01\xed"),
+                (ChunkType::xATR, b"\0\0\0\x06user.k\0\0\0\x01v"),
+                (ChunkType::FDAT, b"data"),
+                (ChunkType::FEND, b""),
+            ],
+        );
     }
 
     /// Reads a 0.33.0 fixture whose entries carry only legacy `fPRM`, writes

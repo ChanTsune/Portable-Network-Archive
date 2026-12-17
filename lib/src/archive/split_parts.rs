@@ -501,12 +501,18 @@ mod tests {
         let mut archive = Archive::write_split_header(max, next).unwrap();
         let options = WriteOptions::builder().compression(Compression::NO).build();
         let mut b = FileEntryBuilder::new_with_options("f".into(), &options).unwrap();
+        b.metadata(Metadata::new().with_modified(Some(crate::Duration::seconds(1))));
         b.write_all(&[7u8; 4096]).unwrap();
-        archive.add_entry(b.build().unwrap()).unwrap();
+        let written = archive.add_entry(b.build().unwrap()).unwrap();
         let count = archive.finalize().unwrap().parts();
         assert!(count >= 2);
 
         let part_bytes = part_bytes_within(&parts, max);
+        let framing = part_bytes.len() * SPLIT_ARCHIVE_OVERHEAD_BYTES - MIN_CHUNK_BYTES_SIZE;
+        assert_eq!(
+            written,
+            part_bytes.iter().map(Vec::len).sum::<usize>() - framing
+        );
         assert_eq!(read_all_parts(&part_bytes, None), vec![7u8; 4096]);
     }
 
