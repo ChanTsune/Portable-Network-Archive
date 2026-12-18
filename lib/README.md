@@ -11,7 +11,7 @@ A pna archive reading/writing library for Rust.
 ```toml
 # Cargo.toml
 [dependencies]
-libpna = "0.41"
+libpna = "0.42"
 ```
 
 ## Reading an archive
