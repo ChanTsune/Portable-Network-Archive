@@ -1645,14 +1645,9 @@ where
     {
         restore_xattrs(path, item.metadata().xattrs(), item.header().data_kind())?;
     }
-    let wants_acl =
-        matches!(keep_options.acl_strategy, AclStrategy::Always) && cfg!(feature = "acl");
-    #[cfg(target_os = "macos")]
-    let wants_acl = wants_acl
-        || matches!(
-            keep_options.mac_metadata_strategy,
-            MacMetadataStrategy::Always
-        );
+    let wants_acl = keep_options
+        .acl_strategy
+        .preserves(keep_options.mac_metadata_strategy);
     let acl = if wants_acl { item.acl_chunk()? } else { None };
     let use_native = acl.as_ref().is_some_and(utils::acl::native::supports);
     let follow_links = item.header().data_kind() != DataKind::SYMBOLIC_LINK;

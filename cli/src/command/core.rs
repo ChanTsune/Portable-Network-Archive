@@ -161,13 +161,32 @@ impl XattrStrategy {
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub(crate) enum AclStrategy {
+    Default,
     Never,
     Always,
 }
 
 impl AclStrategy {
     pub(crate) const fn from_flag(preserve: bool) -> Self {
-        if preserve { Self::Always } else { Self::Never }
+        Self::from_flags(preserve, false)
+    }
+
+    pub(crate) const fn from_flags(preserve: bool, no_preserve: bool) -> Self {
+        if no_preserve {
+            Self::Never
+        } else if preserve {
+            Self::Always
+        } else {
+            Self::Default
+        }
+    }
+
+    pub(crate) const fn preserves(self, mac_metadata: MacMetadataStrategy) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Always if cfg!(feature = "acl") => true,
+            _ => cfg!(target_os = "macos") && matches!(mac_metadata, MacMetadataStrategy::Always),
+        }
     }
 }
 
@@ -1171,17 +1190,14 @@ pub(crate) fn collect_extra_chunks(
 ) -> io::Result<Vec<pna::RawChunk>> {
     let mut chunks = Vec::new();
 
-    let keep_acl = matches!(keep_options.acl_strategy, AclStrategy::Always);
     #[cfg(not(feature = "acl"))]
-    if keep_acl {
+    if matches!(keep_options.acl_strategy, AclStrategy::Always) {
         log::warn!("Please enable `acl` feature and rebuild and install pna.");
     }
-    #[cfg(target_os = "macos")]
-    let keep_acl = keep_acl && cfg!(feature = "acl")
-        || matches!(
-            keep_options.mac_metadata_strategy,
-            MacMetadataStrategy::Always
-        );
+    #[cfg(any(feature = "acl", target_os = "macos"))]
+    let keep_acl = keep_options
+        .acl_strategy
+        .preserves(keep_options.mac_metadata_strategy);
 
     #[cfg(any(
         target_os = "macos",

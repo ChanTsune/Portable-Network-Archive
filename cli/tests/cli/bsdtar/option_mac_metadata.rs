@@ -235,8 +235,8 @@ mod macos_tests {
     use std::process::Command;
 
     /// Precondition: A macOS file has a native ACE, a custom xattr, and a resource fork.
-    /// Action: Archive and extract with macOS metadata preservation.
-    /// Expectation: The ACL is recorded only in aCLS, and the other metadata survives.
+    /// Action: Archive with macOS metadata and extract with and without ACL restoration.
+    /// Expectation: The ACL is stored separately and can be skipped without losing other metadata.
     #[test]
     fn mac_metadata_writes_acl_separately_from_apple_double() {
         use pna::{Chunk, ChunkType};
@@ -294,9 +294,15 @@ mod macos_tests {
         writer.add_entry(entry.with_extra_chunks(extras)).unwrap();
         writer.finalize().unwrap();
 
-        for (src, label) in [
-            (dir.join("metadata.pna"), "with_acl"),
-            (copy, "without_acl"),
+        for (src, label, flags, expect_acl) in [
+            (&dir.join("metadata.pna"), "with_acl", &[][..], true),
+            (&copy, "without_acl", &[][..], false),
+            (
+                &dir.join("metadata.pna"),
+                "no_acls",
+                &["--no-acls"][..],
+                false,
+            ),
         ] {
             let dst = out.join(label);
             attrs()
@@ -307,8 +313,9 @@ mod macos_tests {
                     "--mac-metadata",
                     "--unstable",
                     "--overwrite",
-                    "-f",
                 ])
+                .args(flags)
+                .arg("-f")
                 .arg(src)
                 .arg("--out-dir")
                 .arg(&dst)
@@ -336,10 +343,112 @@ mod macos_tests {
             let listed = String::from_utf8(listed.stdout).unwrap();
             assert_eq!(
                 listed.contains("everyone allow read"),
-                label == "with_acl",
+                expect_acl,
                 "{listed}"
             );
         }
+    }
+
+    /// Precondition: A file has a native macOS ACL and extended attributes.
+    /// Action: Archive it with macOS metadata enabled and ACLs disabled.
+    /// Expectation: The archive keeps the non-ACL metadata only.
+    #[test]
+    fn mac_no_acls_overrides_metadata_on_create() {
+        use pna::{Chunk, ChunkType};
+        setup();
+        let dir = std::path::Path::new("mac_no_acls_create");
+        fs::create_dir_all(dir).unwrap();
+        let path = dir.join("source");
+        fs::write(&path, b"content").unwrap();
+        assert!(
+            Command::new("/bin/chmod")
+                .args(["+a", "everyone allow read"])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        xattr::set(&path, "com.example.pna", b"xattr").unwrap();
+        let create = cargo_bin_cmd!("pna")
+            .current_dir(dir)
+            .args([
+                "compat",
+                "bsdtar",
+                "-c",
+                "--unstable",
+                "--mac-metadata",
+                "--no-acls",
+                "source",
+            ])
+            .assert()
+            .success();
+        let mut archive = Archive::read_header(Cursor::new(&create.get_output().stdout)).unwrap();
+        let entry = archive.entries().skip_solid().next().unwrap().unwrap();
+        assert!(entry.acl_chunk().unwrap().is_none());
+        let chunks = entry.extra_chunks();
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].ty(), ChunkType::private(*b"maMd").unwrap());
+    }
+
+    /// Precondition: An archive contains a native macOS ACL but no AppleDouble metadata.
+    /// Action: Extract with same-permissions and an explicit no-acls override.
+    /// Expectation: The archived ACL is not restored.
+    #[test]
+    #[cfg(feature = "acl")]
+    fn mac_no_acls_overrides_same_permissions() {
+        setup();
+        let dir = std::path::Path::new("mac_no_acls_same_permissions");
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("source"), b"content").unwrap();
+        assert!(
+            Command::new("/bin/chmod")
+                .current_dir(dir)
+                .args(["+a", "everyone allow read", "source"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let archive = cargo_bin_cmd!("pna")
+            .current_dir(dir)
+            .args([
+                "compat",
+                "bsdtar",
+                "-c",
+                "--unstable",
+                "--acls",
+                "--no-mac-metadata",
+                "source",
+            ])
+            .assert()
+            .success();
+        let bytes = archive.get_output().stdout.as_slice();
+        let mut reader = Archive::read_header(Cursor::new(bytes)).unwrap();
+        let entry = reader.entries().skip_solid().next().unwrap().unwrap();
+        assert!(entry.acl_chunk().unwrap().is_some());
+
+        cargo_bin_cmd!("pna")
+            .current_dir(dir)
+            .write_stdin(bytes)
+            .args([
+                "compat",
+                "bsdtar",
+                "-xp",
+                "--unstable",
+                "--no-acls",
+                "--overwrite",
+                "--out-dir",
+                "output",
+            ])
+            .assert()
+            .success();
+        let output = Command::new("/bin/ls")
+            .current_dir(dir)
+            .args(["-le", "output/source"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let listed = String::from_utf8(output.stdout).unwrap();
+        assert!(!listed.contains("everyone allow read"), "{listed}");
     }
 
     fn round_trip_link(mode: &str) -> std::path::PathBuf {
