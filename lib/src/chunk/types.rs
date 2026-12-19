@@ -170,6 +170,10 @@ impl ChunkType {
     #[allow(non_upper_case_globals)]
     pub const fMOd: ChunkType = ChunkType(*b"fMOd");
 
+    /// Recorded access control information.
+    #[allow(non_upper_case_globals)]
+    pub const aCLS: ChunkType = ChunkType(*b"aCLS");
+
     /// Returns the length of the chunk type code.
     ///
     /// # Examples
