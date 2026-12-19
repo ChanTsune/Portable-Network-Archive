@@ -1,4 +1,6 @@
-use crate::chunk::{Ace, AcePlatform, Acl, Flag, Identifier, OwnerType, Permission};
+#[cfg(any(test, target_os = "freebsd"))]
+use crate::chunk::AcePlatform;
+use crate::chunk::{Ace, Acl, Flag, Identifier, OwnerType, Permission};
 use std::io;
 use std::path::Path;
 
@@ -262,30 +264,6 @@ pub fn set_facl<P: AsRef<Path>>(path: P, acl: Acl, follow_links: bool) -> io::Re
         }
     }
     exacl::setfacl(&[path], &acl_entries, acl_option(follow_links))
-}
-
-pub fn get_facl<P: AsRef<Path>>(path: P, follow_links: bool) -> io::Result<Acl> {
-    let path = path.as_ref();
-    #[cfg(target_os = "linux")]
-    if !follow_links && path.symlink_metadata()?.file_type().is_symlink() {
-        return Ok(Acl {
-            platform: AcePlatform::CURRENT,
-            entries: vec![],
-        });
-    }
-    #[cfg(target_os = "freebsd")]
-    if log::log_enabled!(log::Level::Trace) {
-        log::trace!(
-            "Native FreeBSD ACL model for {}: {:?}",
-            path.display(),
-            freebsd_acl_kind(path, follow_links)
-        );
-    }
-    let ace_list = exacl::getfacl(path, acl_option(follow_links))?;
-    Ok(Acl {
-        platform: AcePlatform::CURRENT,
-        entries: ace_list.into_iter().map(Into::into).collect(),
-    })
 }
 
 #[allow(clippy::from_over_into)]

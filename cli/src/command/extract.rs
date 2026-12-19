@@ -1630,7 +1630,7 @@ where
             ModeStrategy::Never => {}
         }
     }
-    // On macOS, AppleDouble restoration via copyfile() already carries the xattrs and ACLs.
+    // On macOS, AppleDouble restoration carries its xattrs.
     #[cfg(target_os = "macos")]
     let skip_xattr_acl = matches!(
         keep_options.mac_metadata_strategy,
@@ -1645,14 +1645,34 @@ where
     {
         restore_xattrs(path, item.metadata().xattrs(), item.header().data_kind())?;
     }
-    #[cfg(feature = "acl")]
-    if !skip_xattr_acl {
-        let follow_links = item.header().data_kind() != DataKind::SYMBOLIC_LINK;
-        restore_acls(path, item.acl()?, keep_options.acl_strategy, follow_links)?;
-    }
-    #[cfg(not(feature = "acl"))]
-    if let AclStrategy::Always = keep_options.acl_strategy {
-        log::warn!("Please enable `acl` feature and rebuild and install pna.");
+    let wants_acl =
+        matches!(keep_options.acl_strategy, AclStrategy::Always) && cfg!(feature = "acl");
+    #[cfg(target_os = "macos")]
+    let wants_acl = wants_acl
+        || matches!(
+            keep_options.mac_metadata_strategy,
+            MacMetadataStrategy::Always
+        );
+    let acl = if wants_acl { item.acl_chunk()? } else { None };
+    let use_native = acl.as_ref().is_some_and(utils::acl::native::supports);
+    let follow_links = item.header().data_kind() != DataKind::SYMBOLIC_LINK;
+    if let Some(acl) = acl.as_ref().filter(|_| use_native) {
+        match utils::acl::native::restore(path, follow_links, acl) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                log::warn!("Cannot restore ACL for '{}': {e}", path.display());
+            }
+            Err(e) => return Err(e),
+        }
+    } else {
+        #[cfg(feature = "acl")]
+        if wants_acl && !skip_xattr_acl {
+            restore_acls(path, item.acl()?, keep_options.acl_strategy, follow_links)?;
+        }
+        #[cfg(not(feature = "acl"))]
+        if matches!(keep_options.acl_strategy, AclStrategy::Always) {
+            log::warn!("Please enable `acl` feature and rebuild and install pna.");
+        }
     }
     if let FflagsStrategy::Always = keep_options.fflags_strategy {
         let flags = item.fflags();
@@ -1670,14 +1690,18 @@ where
             }
         }
     }
-    // macOS metadata (AppleDouble) - restores xattrs, ACLs, resource forks via copyfile()
+    // Older AppleDouble metadata may also contain an ACL.
     #[cfg(target_os = "macos")]
     if matches!(
         keep_options.mac_metadata_strategy,
         MacMetadataStrategy::Always
     ) && let Some(apple_double_data) = item.mac_metadata()
     {
-        match utils::os::unix::fs::copyfile::unpack_apple_double(apple_double_data, path) {
+        match utils::os::unix::fs::copyfile::unpack_apple_double(
+            apple_double_data,
+            path,
+            !use_native,
+        ) {
             Ok(()) => {
                 log::debug!("Unpacked macOS metadata for '{}'", path.display());
             }
