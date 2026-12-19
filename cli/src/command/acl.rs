@@ -9,7 +9,7 @@ use crate::{
         },
     },
     ext::{Acls, NormalEntryExt},
-    utils::GlobPatterns,
+    utils::{GlobPatterns, acl::legacy},
 };
 use clap::{ArgAction, ArgGroup, Parser, ValueHint};
 use nom::{
@@ -19,7 +19,7 @@ use nom::{
     character::complete::char,
     combinator::{map, opt},
 };
-use pna::{Chunk, NormalEntry, RawChunk, ReadOptions};
+use pna::{AclChunk, Chunk, ChunkType, NormalEntry, RawChunk, ReadOptions};
 use regex::Regex;
 use std::{
     borrow::Cow,
@@ -279,7 +279,7 @@ impl FromStr for AclEntries {
                                             .skip(1)
                                             .flatten()
                                             .map(|it| it.as_str().to_string())
-                                            .filter(|it| *it != "-")
+                                            .filter(|it| !it.is_empty() && *it != "-")
                                             .collect()
                                     } else {
                                         vec![it.to_string()]
@@ -301,6 +301,16 @@ impl FromStr for AclEntries {
         .map_err(|it| it.to_string())?;
         if !p.is_empty() {
             return Err(format!("unexpected value: {p}"));
+        }
+        if let Some(permissions) = &v.permissions {
+            for permission in permissions {
+                if !Permission::PERMISSION_NAME_MAP
+                    .iter()
+                    .any(|(_, names)| names.contains(&permission.as_str()))
+                {
+                    return Err(format!("unknown ACL permission: {permission}"));
+                }
+            }
         }
         Ok(v)
     }
@@ -336,11 +346,41 @@ fn archive_get_acl(args: GetAclCommand) -> anyhow::Result<()> {
                     println!("# owner: {}", ownership.owner_display(numeric_owner));
                     println!("# group: {}", ownership.group_display(numeric_owner));
                 }
-                for (platform, acl) in entry
-                    .acl()?
-                    .into_iter()
-                    .filter(|(p, _)| platforms.is_empty() || platforms.contains(p))
-                {
+                let current = entry.acl_chunk()?;
+                let display = match current {
+                    Some(acl) if acl.is_supported() => {
+                        if platforms.is_empty()
+                            || platforms.iter().any(|p| legacy::matches_platform(&acl, p))
+                        {
+                            match legacy::view(&acl)? {
+                                Some((platform, entries)) => HashMap::from([(platform, entries)]),
+                                None => {
+                                    println!("# aCLS: {}", const_hex::display(&acl.to_bytes()));
+                                    Acls::new()
+                                }
+                            }
+                        } else {
+                            Acls::new()
+                        }
+                    }
+                    unknown => {
+                        let acls = entry
+                            .acl()?
+                            .into_iter()
+                            .filter(|(platform, _)| {
+                                platforms.is_empty() || platforms.contains(platform)
+                            })
+                            .collect::<Acls>();
+                        if acls.is_empty()
+                            && platforms.is_empty()
+                            && let Some(acl) = unknown
+                        {
+                            println!("# aCLS: {}", const_hex::display(&acl.to_bytes()));
+                        }
+                        acls
+                    }
+                };
+                for (platform, acl) in display {
                     println!("# platform: {platform}");
                     for ace in acl {
                         println!("{ace}");
@@ -389,7 +429,7 @@ fn archive_set_acl(args: SetAclCommand, umask: Umask) -> anyhow::Result<()> {
 
 #[allow(clippy::large_enum_variant)]
 enum SetAclsStrategy<'s> {
-    Restore(HashMap<String, Acls>),
+    Restore(HashMap<String, DumpAcl>),
     Apply {
         globs: GlobPatterns<'s>,
         set: Option<AclEntries>,
@@ -410,39 +450,20 @@ impl SetAclsStrategy<'_> {
         }
     }
 
-    #[inline]
-    fn transform_entry<T>(&mut self, entry: NormalEntry<T>) -> NormalEntry<T>
+    fn transform_entry<T>(&mut self, entry: NormalEntry<T>) -> io::Result<NormalEntry<T>>
     where
         T: Clone,
-        RawChunk<T>: Chunk,
-        RawChunk<T>: From<RawChunk>,
+        RawChunk<T>: Chunk + From<RawChunk>,
     {
-        match self {
+        let replacement = match self {
             Self::Restore(restore) => {
-                if let Some(acls) = restore.get(entry.name().as_str()) {
-                    let extra_without_known = entry
-                        .extra_chunks()
-                        .iter()
-                        .filter(|it| it.ty() != crate::chunk::faCe && it.ty() != crate::chunk::faCl)
-                        .cloned();
-                    let mut acl_chunks = Vec::new();
-                    for (platform, aces) in acls {
-                        acl_chunks.push(
-                            RawChunk::from_data(crate::chunk::faCl, platform.to_bytes()).into(),
-                        );
-                        for ace in aces {
-                            acl_chunks.push(
-                                RawChunk::from_data(crate::chunk::faCe, ace.to_bytes()).into(),
-                            );
-                        }
-                    }
-                    let extra_chunks = acl_chunks
-                        .into_iter()
-                        .chain(extra_without_known)
-                        .collect::<Vec<_>>();
-                    entry.with_extra_chunks(extra_chunks)
+                let Some(acl) = restore.get(entry.name().as_str()) else {
+                    return Ok(entry);
+                };
+                if let Some(raw) = &acl.raw {
+                    Some(raw.clone())
                 } else {
-                    entry
+                    legacy::encode(acl.legacy.clone())?
                 }
             }
             Self::Apply {
@@ -452,19 +473,62 @@ impl SetAclsStrategy<'_> {
                 remove,
                 platform,
             } => {
-                if globs.matches_any(entry.name()) {
-                    transform_entry(
-                        entry,
-                        platform,
-                        set.as_ref(),
-                        modify.as_ref(),
-                        remove.as_ref(),
-                    )
-                } else {
-                    entry
+                if !globs.matches_any(entry.name())
+                    || [set.as_ref(), modify.as_ref(), remove.as_ref()]
+                        .iter()
+                        .all(|it| it.is_none())
+                {
+                    return Ok(entry);
                 }
+                let mut existing = entry.acl()?;
+                let mut platform = platform.clone();
+                if let Some(current) = entry.acl_chunk()? {
+                    if platform != AcePlatform::General
+                        && !legacy::matches_platform(&current, &platform)
+                    {
+                        return Err(legacy::refused(
+                            "requested ACL platform differs from the recorded model",
+                        ));
+                    }
+                    let Some((p, entries)) = legacy::view(&current)? else {
+                        return Err(legacy::refused(
+                            "recorded ACL cannot be represented in editable ACL text",
+                        ));
+                    };
+                    platform = p;
+                    existing = HashMap::from([(platform.clone(), entries)]);
+                } else if platform == AcePlatform::General && existing.len() == 1 {
+                    platform = existing.keys().next().unwrap().clone();
+                }
+                let mut modified = transform_acl(
+                    existing,
+                    &platform,
+                    set.as_ref(),
+                    modify.as_ref(),
+                    remove.as_ref(),
+                );
+                modified.retain(|_, entries| !entries.is_empty());
+                legacy::encode(modified)?
             }
+        };
+        let current = entry.acl_chunk()?;
+        let old = legacy::of_entry(&entry)?;
+        if let (Some(old), Some(current)) = (old, current.as_ref())
+            && !legacy::equivalent(&old, current)?
+        {
+            return Err(legacy::refused("existing aCLS and legacy ACL do not agree"));
         }
+        if current.as_ref().is_some_and(|acl| !acl.is_supported()) {
+            return Err(legacy::refused("unsupported ACL cannot be edited"));
+        }
+        let extra = entry
+            .extra_chunks()
+            .iter()
+            .filter(|chunk| chunk.ty() != ChunkType::aCLS && !legacy::is_legacy(chunk.ty()))
+            .cloned()
+            .chain(replacement.map(|acl| acl.into_raw_chunk().into()))
+            .collect::<Vec<_>>();
+        Ok(entry.with_extra_chunks(extra))
     }
 }
 
@@ -473,46 +537,15 @@ impl EntryTransform for SetAclsStrategy<'_> {
         &mut self,
         entry: NormalEntry<Cow<'d, [u8]>>,
     ) -> io::Result<Option<NormalEntry<Cow<'d, [u8]>>>> {
-        Ok(Some(self.transform_entry(entry)))
+        let name = entry.name().to_string();
+        self.transform_entry(entry)
+            .map(Some)
+            .map_err(|e| io::Error::new(e.kind(), format!("cannot edit ACL for '{name}': {e}")))
     }
 
     fn patterns(&self) -> Option<&GlobPatterns<'_>> {
         self.globs()
     }
-}
-
-#[inline]
-fn transform_entry<T>(
-    entry: NormalEntry<T>,
-    platform: &AcePlatform,
-    set: Option<&AclEntries>,
-    modify: Option<&AclEntries>,
-    remove: Option<&AclEntries>,
-) -> NormalEntry<T>
-where
-    T: Clone,
-    RawChunk<T>: Chunk,
-    RawChunk<T>: From<RawChunk>,
-{
-    let extra_without_known = entry
-        .extra_chunks()
-        .iter()
-        .filter(|it| it.ty() != crate::chunk::faCe && it.ty() != crate::chunk::faCl)
-        .cloned();
-    let acls = entry.acl().unwrap_or_default();
-    let acls = transform_acl(acls, platform, set, modify, remove);
-    let mut acl_chunks = Vec::new();
-    for (platform, aces) in acls {
-        acl_chunks.push(RawChunk::from_data(crate::chunk::faCl, platform.to_bytes()).into());
-        for ace in aces {
-            acl_chunks.push(RawChunk::from_data(crate::chunk::faCe, ace.to_bytes()).into());
-        }
-    }
-    let extra_chunks = acl_chunks
-        .into_iter()
-        .chain(extra_without_known)
-        .collect::<Vec<_>>();
-    entry.with_extra_chunks(extra_chunks)
 }
 
 fn transform_acl(
@@ -548,37 +581,67 @@ fn transform_acl(
     acls
 }
 
-fn parse_acl_dump(reader: impl io::BufRead) -> io::Result<HashMap<String, Acls>> {
-    let mut result = HashMap::new();
+#[derive(Default)]
+struct DumpAcl {
+    legacy: Acls,
+    raw: Option<AclChunk>,
+}
+
+fn parse_acl_dump(reader: impl io::BufRead) -> io::Result<HashMap<String, DumpAcl>> {
+    let mut result = HashMap::<String, DumpAcl>::new();
     let mut current_file = None;
     let mut current_platform = AcePlatform::General;
-    let lines = reader.lines();
-
-    for line in lines {
+    let mut empty_group = false;
+    let empty = || legacy::refused("ACL dump contains an empty platform group");
+    for line in reader.lines() {
         let line = line?;
-        if line.is_empty() {
-            // ignore
+        if line.is_empty() || line.starts_with("# owner: ") || line.starts_with("# group: ") {
             continue;
         }
         if let Some(path) = line.strip_prefix("# file: ") {
-            current_file = Some(String::from(path));
-        } else if line.starts_with("# owner: ") || line.starts_with("# group: ") {
-            // ignore
-            continue;
+            if empty_group {
+                return Err(empty());
+            }
+            current_file = Some(path.to_owned());
+            current_platform = AcePlatform::General;
         } else if let Some(platform) = line.strip_prefix("# platform: ") {
+            if empty_group || current_file.is_none() {
+                return Err(empty());
+            }
+            empty_group = true;
             current_platform = AcePlatform::from_str(platform).expect("Infallible error occurred");
         } else if let Some(file) = &current_file {
-            let ace =
-                Ace::from_str(&line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            let file_entry = match result.get_mut(file) {
-                Some(file_entry) => file_entry,
-                None => result.entry(file.to_owned()).or_insert_with(Acls::new),
-            };
-            file_entry
-                .entry(current_platform.clone())
-                .or_default()
-                .push(ace);
+            let dst = result.entry(file.clone()).or_default();
+            if let Some(raw) = line.strip_prefix("# aCLS: ") {
+                let bytes = const_hex::decode(raw).map_err(io::Error::other)?;
+                let acl = AclChunk::from_bytes(&bytes)?;
+                if empty_group
+                    || !acl.is_supported()
+                    || !dst.legacy.is_empty()
+                    || dst.raw.replace(acl).is_some()
+                {
+                    return Err(legacy::refused(
+                        "ACL dump contains unsupported or conflicting representations",
+                    ));
+                }
+            } else {
+                if dst.raw.is_some() {
+                    return Err(legacy::refused(
+                        "ACL dump contains conflicting representations",
+                    ));
+                }
+                legacy::check_legacy_ace(line.as_bytes())?;
+                empty_group = false;
+                let ace = Ace::from_str(&line).map_err(io::Error::other)?;
+                dst.legacy
+                    .entry(current_platform.clone())
+                    .or_default()
+                    .push(ace);
+            }
         }
+    }
+    if empty_group {
+        return Err(empty());
     }
     Ok(result)
 }
