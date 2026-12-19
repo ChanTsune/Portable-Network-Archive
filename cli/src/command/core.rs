@@ -23,6 +23,7 @@ pub(crate) use self::staged_archive::StagedArchive;
 pub(crate) use self::timestamp::{TimeSource, TimestampStrategy, cmp_at_stored_precision};
 use crate::{
     cli::{CipherAlgorithmArgs, CompressionAlgorithmArgs, HashAlgorithmArgs, MissingTimePolicy},
+    ext::NormalEntryExt,
     utils::{self, fs::HardlinkResolver},
 };
 pub(crate) use iter::ReorderByIndex;
@@ -1316,6 +1317,7 @@ impl TransformStrategy for TransformStrategyUnSolid {
             ReadEntry::Solid(s) => {
                 for n in s.entries(&context.read_options)? {
                     if let Some(entry) = transformer(n.map(Into::into))? {
+                        entry.check_acl_rewrite()?;
                         archive.add_entry(entry)?;
                     }
                 }
@@ -1323,6 +1325,7 @@ impl TransformStrategy for TransformStrategyUnSolid {
             }
             ReadEntry::Normal(n) => {
                 if let Some(entry) = transformer(Ok(n))? {
+                    entry.check_acl_rewrite()?;
                     archive.add_entry(entry)?;
                 }
                 Ok(())
@@ -1359,6 +1362,7 @@ impl TransformStrategy for TransformStrategyKeepSolid {
                 archive.write_solid_with(option, |solid| {
                     for n in s.entries(&context.read_options)? {
                         if let Some(entry) = transformer(n.map(Into::into))? {
+                            entry.check_acl_rewrite()?;
                             solid.add_entry(entry)?;
                         }
                     }
@@ -1367,6 +1371,7 @@ impl TransformStrategy for TransformStrategyKeepSolid {
             }
             ReadEntry::Normal(n) => {
                 if let Some(entry) = transformer(Ok(n))? {
+                    entry.check_acl_rewrite()?;
                     archive.add_entry(entry)?;
                 }
                 Ok(())
@@ -1999,6 +2004,8 @@ fn transform_normal_entry(
         log::debug!("Skip: {original_name}");
         return Ok(None);
     };
+
+    entry.check_acl_rewrite()?;
 
     let mut result = if new_name == *original_name {
         // A name the editor left alone is not a rename, so it must not be sent

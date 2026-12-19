@@ -189,7 +189,13 @@ where
     let filtered = entry
         .extra_chunks()
         .iter()
-        .filter(|it| keep_private_all || keep_private_chunks.contains(&it.ty()))
+        .filter(|it| {
+            if it.ty() == pna::ChunkType::aCLS {
+                options.keep_acl
+            } else {
+                keep_private_all || keep_private_chunks.contains(&it.ty())
+            }
+        })
         .cloned()
         .collect::<Vec<_>>();
     entry.with_extra_chunks(filtered)
