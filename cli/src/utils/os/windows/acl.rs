@@ -1,16 +1,23 @@
+#[cfg(test)]
 use crate::{
-    chunk::{self, AcePlatform, Identifier, OwnerType},
+    chunk::{AcePlatform, Identifier},
+    utils::os::windows::{fs::open_read_metadata, security::SidType},
+};
+
+use crate::{
+    chunk::{self, OwnerType},
     utils::os::windows::{
-        fs::{FileHandle, open_read_metadata, open_write_dacl},
-        security::{SecurityDescriptor, Sid, SidType},
+        fs::{FileHandle, open_write_dacl},
+        security::{SecurityDescriptor, Sid},
     },
 };
+#[cfg(test)]
 use field_offset::offset_of;
-use std::{io, mem, path::Path, ptr::null_mut};
+use std::{io, mem, path::Path};
 use windows::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACE_FLAGS, ACE_HEADER, ACL as Win32ACL, ACL_REVISION_DS,
-    AddAccessAllowedAceEx, AddAccessDeniedAceEx, CONTAINER_INHERIT_ACE, GetAce, INHERIT_ONLY_ACE,
-    INHERITED_ACE, InitializeAcl, NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE, PSID,
+    ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACE_FLAGS, ACL as Win32ACL, ACL_REVISION_DS,
+    AddAccessAllowedAceEx, AddAccessDeniedAceEx, CONTAINER_INHERIT_ACE, INHERIT_ONLY_ACE,
+    INHERITED_ACE, InitializeAcl, NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE,
 };
 use windows::Win32::Storage::FileSystem::{
     DELETE, FILE_ACCESS_RIGHTS, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_EXECUTE,
@@ -18,6 +25,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, READ_CONTROL, SYNCHRONIZE, WRITE_DAC,
     WRITE_OWNER,
 };
+#[cfg(test)]
 use windows::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE};
 
 pub fn set_facl<P: AsRef<Path>>(
@@ -37,18 +45,21 @@ pub fn set_facl<P: AsRef<Path>>(
     acl.set_d_acl(&acl_entries)
 }
 
+#[cfg(test)]
 pub fn get_facl<P: AsRef<Path>>(path: P, follow_links: bool) -> io::Result<chunk::Acl> {
     let handle = open_read_metadata(path.as_ref(), follow_links)?;
     let acl = ACL::try_from_handle(handle)?;
     let ace_list = acl.get_d_acl()?;
     Ok(chunk::Acl {
-        platform: AcePlatform::Windows,
+        platform: chunk::AcePlatform::Windows,
         entries: ace_list.into_iter().map(Into::into).collect(),
     })
 }
 
-#[allow(non_camel_case_types)]
-type PACE_HEADER = *mut ACE_HEADER;
+#[cfg(test)]
+use std::ptr::null_mut;
+#[cfg(test)]
+use windows::Win32::Security::{ACE_HEADER, GetAce, PSID};
 
 #[allow(clippy::upper_case_acronyms)]
 pub struct ACL {
@@ -62,6 +73,7 @@ impl ACL {
         })
     }
 
+    #[cfg(test)]
     pub fn get_d_acl(&self) -> io::Result<Vec<ACLEntry>> {
         let mut result = Vec::new();
         let p_acl = self.security_descriptor.p_dacl;
@@ -70,7 +82,7 @@ impl ACL {
         }
         let count = unsafe { *p_acl }.AceCount as u32;
         for i in 0..count {
-            let mut header: PACE_HEADER = null_mut();
+            let mut header: *mut ACE_HEADER = null_mut();
             unsafe { GetAce(p_acl, i, &mut header as *mut _ as *mut _) }?;
             if header.is_null() {
                 return Err(io::Error::new(
@@ -152,6 +164,7 @@ fn build_acl_buffer(acl_entries: &[ACLEntry]) -> io::Result<Vec<u8>> {
                     ace.sid.as_psid(),
                 )
             },
+            #[cfg(test)]
             AceType::Unknown(n) => return Err(io::Error::other(format!("{}", n))),
         }?;
     }
@@ -162,6 +175,7 @@ fn build_acl_buffer(acl_entries: &[ACLEntry]) -> io::Result<Vec<u8>> {
 pub enum AceType {
     AccessAllow,
     AccessDeny,
+    #[cfg(test)]
     Unknown(u8),
 }
 
@@ -170,6 +184,7 @@ impl AceType {
         match self {
             AceType::AccessAllow => mem::size_of::<ACCESS_ALLOWED_ACE>(),
             AceType::AccessDeny => mem::size_of::<ACCESS_DENIED_ACE>(),
+            #[cfg(test)]
             AceType::Unknown(_) => 0,
         }
     }
@@ -255,6 +270,7 @@ impl chunk::Ace {
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::from_over_into)]
 impl Into<chunk::Ace> for ACLEntry {
     fn into(self) -> chunk::Ace {
@@ -357,7 +373,7 @@ mod tests {
         assert_eq!(
             acl,
             Acl {
-                platform: AcePlatform::Windows,
+                platform: chunk::AcePlatform::Windows,
                 entries: vec![Ace {
                     flags: chunk::Flag::empty(),
                     owner_type: OwnerType::Group(Identifier(sid.name)),

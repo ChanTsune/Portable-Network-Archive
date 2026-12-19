@@ -234,6 +234,223 @@ mod macos_tests {
     use super::*;
     use std::process::Command;
 
+    /// Precondition: A macOS file has a native ACE, a custom xattr, and a resource fork.
+    /// Action: Archive with macOS metadata and extract with and without ACL restoration.
+    /// Expectation: The ACL is stored separately and can be skipped without losing other metadata.
+    #[test]
+    fn mac_metadata_writes_acl_separately_from_apple_double() {
+        use pna::{Chunk, ChunkType};
+        use std::path::Path;
+        setup();
+        let dir = Path::new("mac_metadata_separate_acl");
+        let file = dir.join("source");
+        let out = dir.join("out");
+        let copy = dir.join("copy_without_acls.pna");
+        let original = dir.join("metadata.pna");
+        fs::create_dir_all(dir).unwrap();
+        fs::write(&file, b"content").unwrap();
+        let executable = Command::new("/bin/chmod")
+            .args(["+a", "everyone allow read", file.to_str().unwrap()])
+            .status()
+            .unwrap();
+        assert!(executable.success());
+        xattr::set(&file, "com.example.pna", b"xattr").unwrap();
+        xattr::set(&file, "com.apple.ResourceFork", b"fork").unwrap();
+        let attrs = || cargo_bin_cmd!("pna");
+        attrs()
+            .args([
+                "compat",
+                "bsdtar",
+                "-c",
+                "--mac-metadata",
+                "--unstable",
+                "--overwrite",
+                "-f",
+            ])
+            .arg(&original)
+            .arg(&file)
+            .assert()
+            .success();
+        let mut reader = Archive::read_header(fs::File::open(original).unwrap()).unwrap();
+        let entry = reader.entries().skip_solid().next().unwrap().unwrap();
+        let acl = entry.acl_chunk().unwrap().unwrap();
+        assert_eq!(acl.format_id(), pna::acl::DARWIN);
+        assert_eq!(&acl.payload()[..4], &1u32.to_be_bytes());
+        let metadata = ChunkType::private(*b"maMd").unwrap();
+        let types = entry
+            .extra_chunks()
+            .iter()
+            .map(|it| it.ty())
+            .collect::<Vec<_>>();
+        assert_eq!(types, [ChunkType::aCLS, metadata]);
+
+        let extras = entry
+            .extra_chunks()
+            .iter()
+            .filter(|c| c.ty() == metadata)
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut writer = Archive::write_header(fs::File::create(&copy).unwrap()).unwrap();
+        writer.add_entry(entry.with_extra_chunks(extras)).unwrap();
+        writer.finalize().unwrap();
+
+        for (src, label, flags, expect_acl) in [
+            (&dir.join("metadata.pna"), "with_acl", &[][..], true),
+            (&copy, "without_acl", &[][..], false),
+            (
+                &dir.join("metadata.pna"),
+                "no_acls",
+                &["--no-acls"][..],
+                false,
+            ),
+        ] {
+            let dst = out.join(label);
+            attrs()
+                .args([
+                    "compat",
+                    "bsdtar",
+                    "-x",
+                    "--mac-metadata",
+                    "--unstable",
+                    "--overwrite",
+                ])
+                .args(flags)
+                .arg("-f")
+                .arg(src)
+                .arg("--out-dir")
+                .arg(&dst)
+                .assert()
+                .success();
+            let extracted = dst.join(&file);
+            assert_eq!(
+                xattr::get(&extracted, "com.example.pna")
+                    .unwrap()
+                    .as_deref(),
+                Some(b"xattr".as_slice())
+            );
+            assert_eq!(
+                xattr::get(&extracted, "com.apple.ResourceFork")
+                    .unwrap()
+                    .as_deref(),
+                Some(b"fork".as_slice())
+            );
+            let listed = Command::new("/bin/ls")
+                .arg("-le")
+                .arg(&extracted)
+                .output()
+                .unwrap();
+            assert!(listed.status.success());
+            let listed = String::from_utf8(listed.stdout).unwrap();
+            assert_eq!(
+                listed.contains("everyone allow read"),
+                expect_acl,
+                "{listed}"
+            );
+        }
+    }
+
+    /// Precondition: A file has a native macOS ACL and extended attributes.
+    /// Action: Archive it with macOS metadata enabled and ACLs disabled.
+    /// Expectation: The archive keeps the non-ACL metadata only.
+    #[test]
+    fn mac_no_acls_overrides_metadata_on_create() {
+        use pna::{Chunk, ChunkType};
+        setup();
+        let dir = std::path::Path::new("mac_no_acls_create");
+        fs::create_dir_all(dir).unwrap();
+        let path = dir.join("source");
+        fs::write(&path, b"content").unwrap();
+        assert!(
+            Command::new("/bin/chmod")
+                .args(["+a", "everyone allow read"])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        xattr::set(&path, "com.example.pna", b"xattr").unwrap();
+        let create = cargo_bin_cmd!("pna")
+            .current_dir(dir)
+            .args([
+                "compat",
+                "bsdtar",
+                "-c",
+                "--unstable",
+                "--mac-metadata",
+                "--no-acls",
+                "source",
+            ])
+            .assert()
+            .success();
+        let mut archive = Archive::read_header(Cursor::new(&create.get_output().stdout)).unwrap();
+        let entry = archive.entries().skip_solid().next().unwrap().unwrap();
+        assert!(entry.acl_chunk().unwrap().is_none());
+        let chunks = entry.extra_chunks();
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].ty(), ChunkType::private(*b"maMd").unwrap());
+    }
+
+    /// Precondition: An archive contains a native macOS ACL but no AppleDouble metadata.
+    /// Action: Extract with same-permissions and an explicit no-acls override.
+    /// Expectation: The archived ACL is not restored.
+    #[test]
+    #[cfg(feature = "acl")]
+    fn mac_no_acls_overrides_same_permissions() {
+        setup();
+        let dir = std::path::Path::new("mac_no_acls_same_permissions");
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("source"), b"content").unwrap();
+        assert!(
+            Command::new("/bin/chmod")
+                .current_dir(dir)
+                .args(["+a", "everyone allow read", "source"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let archive = cargo_bin_cmd!("pna")
+            .current_dir(dir)
+            .args([
+                "compat",
+                "bsdtar",
+                "-c",
+                "--unstable",
+                "--acls",
+                "--no-mac-metadata",
+                "source",
+            ])
+            .assert()
+            .success();
+        let bytes = archive.get_output().stdout.as_slice();
+        let mut reader = Archive::read_header(Cursor::new(bytes)).unwrap();
+        let entry = reader.entries().skip_solid().next().unwrap().unwrap();
+        assert!(entry.acl_chunk().unwrap().is_some());
+
+        cargo_bin_cmd!("pna")
+            .current_dir(dir)
+            .write_stdin(bytes)
+            .args([
+                "compat",
+                "bsdtar",
+                "-xp",
+                "--unstable",
+                "--no-acls",
+                "--overwrite",
+                "--out-dir",
+                "output",
+            ])
+            .assert()
+            .success();
+        let output = Command::new("/bin/ls")
+            .current_dir(dir)
+            .args(["-le", "output/source"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let listed = String::from_utf8(output.stdout).unwrap();
+        assert!(!listed.contains("everyone allow read"), "{listed}");
+    }
+
     fn round_trip_link(mode: &str) -> std::path::PathBuf {
         setup();
         let dir = std::path::PathBuf::from(format!("bsdtar_mac_metadata_link_{mode}"));

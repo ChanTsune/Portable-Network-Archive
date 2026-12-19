@@ -1,4 +1,3 @@
-#[cfg(feature = "acl")]
 pub(crate) mod acl;
 pub(crate) mod fs;
 mod globs;

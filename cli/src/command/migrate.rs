@@ -7,8 +7,7 @@ use crate::{
             rewrite::{EntryTransform, execute_archive_transform},
         },
     },
-    ext::*,
-    utils::GlobPatterns,
+    utils::{GlobPatterns, acl::legacy},
 };
 use clap::{ArgAction, Parser, ValueHint};
 use pna::{NormalEntry, RawChunk, prelude::*};
@@ -68,7 +67,10 @@ impl EntryTransform for MigrateTransform {
         &mut self,
         entry: NormalEntry<Cow<'d, [u8]>>,
     ) -> io::Result<Option<NormalEntry<Cow<'d, [u8]>>>> {
-        convert_entry_to_owner_facet(entry).map(Some)
+        let name = entry.name().to_string();
+        migrate_entry(entry)
+            .map(Some)
+            .map_err(|e| io::Error::new(e.kind(), format!("cannot migrate ACL for '{name}': {e}")))
     }
 
     fn patterns(&self) -> Option<&GlobPatterns<'_>> {
@@ -77,29 +79,32 @@ impl EntryTransform for MigrateTransform {
 }
 
 #[inline]
-fn convert_entry_to_owner_facet<T>(entry: NormalEntry<T>) -> io::Result<NormalEntry<T>>
+fn migrate_entry<T>(entry: NormalEntry<T>) -> io::Result<NormalEntry<T>>
 where
     T: Clone,
     RawChunk<T>: Chunk,
     RawChunk<T>: From<RawChunk>,
 {
-    let keep_private_chunks = [crate::chunk::faCl, crate::chunk::faCe];
-    let acls = entry.acl()?;
-    let mut acl = vec![];
-    for (platform, entries) in acls {
-        acl.push(RawChunk::from_data(crate::chunk::faCl, platform.to_bytes()).into());
-        for ace in entries {
-            acl.push(RawChunk::from_data(crate::chunk::faCe, ace.to_bytes()).into());
+    let legacy = legacy::of_entry(&entry)?;
+    let extras = match (legacy, entry.acl_chunk()?) {
+        (None, _) => entry.extra_chunks().to_vec(),
+        (Some(old), Some(new)) if !legacy::equivalent(&old, &new)? => {
+            return Err(legacy::refused("existing aCLS and legacy ACL do not agree"));
         }
-    }
-    acl.extend(
-        entry
+        (Some(_), Some(_)) => entry
             .extra_chunks()
             .iter()
-            .filter(|it| !keep_private_chunks.contains(&it.ty()))
-            .cloned(),
-    );
-
+            .filter(|chunk| !legacy::is_legacy(chunk.ty()))
+            .cloned()
+            .collect(),
+        (Some(old), None) => entry
+            .extra_chunks()
+            .iter()
+            .filter(|chunk| !legacy::is_legacy(chunk.ty()))
+            .cloned()
+            .chain(std::iter::once(old.into_raw_chunk().into()))
+            .collect(),
+    };
     let own = crate::ext::ResolvedOwnership::from_metadata(entry.metadata());
     let src = entry.metadata();
     let created = src.created();
@@ -133,5 +138,5 @@ where
             own.group_sid
                 .map(|s| pna::OwnerGroupSid::new(s).expect("rescued sid within owner-facet bound")),
         );
-    Ok(entry.with_metadata(new_meta).with_extra_chunks(acl))
+    Ok(entry.with_metadata(new_meta).with_extra_chunks(extras))
 }

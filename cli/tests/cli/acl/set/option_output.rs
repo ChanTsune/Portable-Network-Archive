@@ -25,8 +25,10 @@ fn acl_set_output() {
         "--output",
         "acl_set_output/out.pna",
         "raw/text.txt",
+        "--platform",
+        "freebsd",
         "-m",
-        "u:test:r,w,x",
+        "u:test:read_data,write_data,x",
     ])
     .unwrap()
     .execute()
@@ -44,7 +46,9 @@ fn acl_set_output() {
         ])
         .assert()
         .success()
-        .stdout(predicate::str::contains(":u:test:allow:r|w|x"));
+        .stdout(predicate::str::contains(
+            ":u:test:allow:x|read_data|write_data",
+        ));
 
     cargo_bin_cmd!("pna")
         .args([
@@ -85,8 +89,10 @@ fn acl_set_output_without_overwrite_refuses_to_clobber() {
         "--output",
         "acl_overwrite/out.pna",
         "raw/text.txt",
+        "--platform",
+        "freebsd",
         "-m",
-        "u:test:r,w,x",
+        "u:test:read_data,write_data,x",
     ])
     .unwrap()
     .execute()
@@ -117,8 +123,10 @@ fn acl_set_output_with_overwrite_replaces() {
         "acl_overwrite_ok/out.pna",
         "--overwrite",
         "raw/text.txt",
+        "--platform",
+        "freebsd",
         "-m",
-        "u:test:r,w,x",
+        "u:test:read_data,write_data,x",
     ])
     .unwrap()
     .execute()
@@ -136,7 +144,9 @@ fn acl_set_output_with_overwrite_replaces() {
         ])
         .assert()
         .success()
-        .stdout(predicate::str::contains(":u:test:allow:r|w|x"));
+        .stdout(predicate::str::contains(
+            ":u:test:allow:x|read_data|write_data",
+        ));
 
     cargo_bin_cmd!("pna")
         .args([

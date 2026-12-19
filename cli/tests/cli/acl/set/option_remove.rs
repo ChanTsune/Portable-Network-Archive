@@ -22,8 +22,10 @@ fn acl_set_remove() {
         "-f",
         "acl_set_remove/zstd.pna",
         "raw/text.txt",
+        "--platform",
+        "freebsd",
         "-m",
-        "u:test:r,w,x",
+        "u:test:read_data,write_data,x",
     ])
     .unwrap()
     .execute()
@@ -39,8 +41,10 @@ fn acl_set_remove() {
         "-f",
         "acl_set_remove/zstd.pna",
         "raw/text.txt",
+        "--platform",
+        "freebsd",
         "-m",
-        "g:test_group:r,w,x",
+        "g:test_group:read_data,write_data,x",
     ])
     .unwrap()
     .execute()
@@ -60,8 +64,9 @@ fn acl_set_remove() {
         .assert()
         .success()
         .stdout(
-            predicate::str::contains(":u:test:allow:r|w|x")
-                .and(predicate::str::contains(":g:test_group:allow:r|w|x")),
+            predicate::str::contains(":u:test:allow:x|read_data|write_data").and(
+                predicate::str::contains(":g:test_group:allow:x|read_data|write_data"),
+            ),
         );
 
     // Remove group ACL with -x
@@ -95,7 +100,7 @@ fn acl_set_remove() {
         .assert()
         .success()
         .stdout(
-            predicate::str::contains(":u:test:allow:r|w|x")
-                .and(predicate::str::contains(":g:test_group:allow:r|w|x").not()),
+            predicate::str::contains(":u:test:allow:x|read_data|write_data")
+                .and(predicate::str::contains(":g:test_group:allow:x|read_data|write_data").not()),
         );
 }
