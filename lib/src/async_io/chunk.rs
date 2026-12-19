@@ -4,6 +4,8 @@ use futures_util::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use std::{
     io::{self, SeekFrom},
     mem,
+    pin::Pin,
+    task::{Context, Poll, ready},
 };
 
 /// Reads and validates one PNA chunk from `reader` asynchronously.
@@ -31,29 +33,118 @@ pub async fn read_chunk<R: AsyncRead + Unpin + ?Sized>(
     reader: &mut R,
     max_data_len: u32,
 ) -> io::Result<RawChunk<Vec<u8>>> {
-    let mut length = [0u8; mem::size_of::<u32>()];
-    reader.read_exact(&mut length).await?;
-    let length = u32::from_be_bytes(length);
-    crate::format::check_chunk_length_limit(length, max_data_len)?;
+    let mut chunk = ChunkReader::new();
+    std::future::poll_fn(|cx| chunk.poll_read(cx, reader, max_data_len)).await
+}
 
-    let mut ty = [0u8; mem::size_of::<ChunkType>()];
-    reader.read_exact(&mut ty).await?;
-    let chunk_type = ChunkType::new(ty)?;
+enum Field {
+    Length,
+    Type(u32),
+    Data(ChunkType),
+    Crc(ChunkType),
+}
 
-    let mut data = try_zeroed_vec(length as usize)?;
-    reader.read_exact(&mut data).await?;
+/// Progress through one chunk, including short reads within the current field.
+pub(crate) struct ChunkReader {
+    field: Field,
+    word: [u8; 4],
+    data: Vec<u8>,
+    filled: usize,
+}
 
-    let mut crc = [0u8; mem::size_of::<u32>()];
-    reader.read_exact(&mut crc).await?;
-    let crc = u32::from_be_bytes(crc);
-    crate::format::validate_chunk_crc(&ty, &data, crc)?;
+impl ChunkReader {
+    pub(crate) const fn new() -> Self {
+        Self {
+            field: Field::Length,
+            word: [0; 4],
+            data: Vec::new(),
+            filled: 0,
+        }
+    }
 
-    Ok(RawChunk {
-        length,
-        ty: chunk_type,
-        data,
-        crc,
-    })
+    pub(crate) fn consumed(&self) -> u64 {
+        let prefix = match self.field {
+            Field::Length => 0,
+            Field::Type(_) => 4,
+            Field::Data(_) => 8,
+            Field::Crc(_) => 8 + self.data.len() as u64,
+        };
+        prefix + self.filled as u64
+    }
+
+    pub(crate) fn check_limit(&self, limit: u32) -> io::Result<()> {
+        let length = match self.field {
+            Field::Length => return Ok(()),
+            Field::Type(n) => n,
+            Field::Data(_) | Field::Crc(_) => self.data.len() as u32,
+        };
+        crate::format::check_chunk_length_limit(length, limit)
+    }
+
+    pub(crate) fn finish(mut self, reader: &mut impl io::Read, limit: u32) -> io::Result<RawChunk> {
+        match self.read_with(limit, |buf| Poll::Ready(reader.read(buf))) {
+            Poll::Ready(result) => result,
+            Poll::Pending => unreachable!("synchronous reads never return Pending"),
+        }
+    }
+
+    pub(crate) fn poll_read<R: AsyncRead + Unpin + ?Sized>(
+        &mut self,
+        cx: &mut Context<'_>,
+        reader: &mut R,
+        max_data_len: u32,
+    ) -> Poll<io::Result<RawChunk>> {
+        self.read_with(max_data_len, |buf| {
+            Pin::new(&mut *reader).poll_read(cx, buf)
+        })
+    }
+
+    fn read_with(
+        &mut self,
+        max_data_len: u32,
+        mut read: impl FnMut(&mut [u8]) -> Poll<io::Result<usize>>,
+    ) -> Poll<io::Result<RawChunk>> {
+        loop {
+            let buf: &mut [u8] = match self.field {
+                Field::Data(_) => &mut self.data,
+                _ => &mut self.word,
+            };
+            while self.filled < buf.len() {
+                let n = match ready!(read(&mut buf[self.filled..])) {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    result => result?,
+                };
+                if n == 0 {
+                    return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+                }
+                self.filled += n;
+            }
+            self.filled = 0;
+            self.field = match self.field {
+                Field::Length => {
+                    let length = u32::from_be_bytes(self.word);
+                    crate::format::check_chunk_length_limit(length, max_data_len)?;
+                    Field::Type(length)
+                }
+                Field::Type(length) => {
+                    let ty = ChunkType::new(self.word)?;
+                    self.data = try_zeroed_vec(length as usize)?;
+                    Field::Data(ty)
+                }
+                Field::Data(ty) => Field::Crc(ty),
+                Field::Crc(ty) => {
+                    let crc = u32::from_be_bytes(self.word);
+                    crate::format::validate_chunk_crc(ty.as_bytes(), &self.data, crc)?;
+                    return Poll::Ready(Ok(RawChunk {
+                        length: self.data.len() as u32,
+                        ty,
+                        data: mem::take(&mut self.data),
+                        crc,
+                    }));
+                }
+            };
+        }
+    }
 }
 
 /// Writes one PNA chunk to `writer` asynchronously.
