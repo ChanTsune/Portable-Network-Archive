@@ -1,6 +1,6 @@
 //! Slice-based archive reading for memory-mapped access.
 
-use super::verify_next_archive_number;
+use super::{ReadContinuation, verify_next_archive_number};
 use crate::{
     Archive, Chunk, ChunkType, Entry, NormalEntry, RawChunk, ReadEntry, ReadOptions,
     archive::{ArchiveHeader, read::ExtractSolidEntries},
@@ -42,8 +42,7 @@ impl<'d> Archive<&'d [u8]> {
     ///
     /// Returns an error if an I/O error occurs while reading from the archive.
     fn next_raw_item_slice(&mut self) -> io::Result<Option<RawEntry<Cow<'d, [u8]>>>> {
-        let mut chunks = Vec::new();
-        std::mem::swap(&mut self.buf, &mut chunks);
+        let chunks = self.continuation.take().into_chunks()?;
         let mut chunks = chunks.into_iter().map(Into::into).collect::<Vec<_>>();
         let max_chunk_size = self.max_chunk_size.map_or(u32::MAX, |max| max.get());
         loop {
@@ -56,7 +55,8 @@ impl<'d> Archive<&'d [u8]> {
                 }
                 ChunkType::ANXT => self.next_archive = true,
                 ChunkType::AEND => {
-                    self.buf = chunks.into_iter().map(Into::into).collect::<Vec<_>>();
+                    self.continuation =
+                        ReadContinuation::Chunks(chunks.into_iter().map(Into::into).collect());
                     return Ok(None);
                 }
                 _ => chunks.push(chunk.into()),
@@ -145,7 +145,8 @@ impl<'d> Archive<&'d [u8]> {
     /// its archive number does not follow this part.
     #[inline]
     pub fn read_next_archive_from_slice(self, bytes: &[u8]) -> io::Result<Archive<&[u8]>> {
-        let mut next = Archive::read_header_from_slice_with_buffer(bytes, self.buf)?;
+        let mut next =
+            Archive::read_header_from_slice_with_buffer(bytes, self.continuation.into_chunks()?)?;
         next.max_chunk_size = self.max_chunk_size;
         verify_next_archive_number(&self.header, &next.header)?;
         Ok(next)
@@ -167,10 +168,11 @@ impl<'d> Archive<&'d [u8]> {
             inner,
             header,
             max_chunk_size,
-            buf,
+            continuation,
             ..
         } = self;
-        let mut next = Self::read_header_from_slice_with_buffer(inner, buf)?;
+        let mut next =
+            Self::read_header_from_slice_with_buffer(inner, continuation.into_chunks()?)?;
         next.max_chunk_size = max_chunk_size;
         verify_next_archive_number(&header, &next.header)?;
         Ok(next)

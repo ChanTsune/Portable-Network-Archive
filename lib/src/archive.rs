@@ -2,6 +2,7 @@
 
 mod header;
 mod read;
+use read::ReadContinuation;
 mod split_parts;
 mod write;
 
@@ -73,7 +74,7 @@ pub struct Archive<T> {
     max_chunk_size: Option<NonZeroU32>,
     // The following fields are only used in reader mode.
     next_archive: bool,
-    buf: Vec<RawChunk>,
+    continuation: ReadContinuation,
 }
 
 impl<T> Archive<T> {
@@ -87,7 +88,7 @@ impl<T> Archive<T> {
             header,
             max_chunk_size: None,
             next_archive: false,
-            buf,
+            continuation: ReadContinuation::Chunks(buf),
         }
     }
 
