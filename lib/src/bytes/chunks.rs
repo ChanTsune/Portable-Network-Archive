@@ -1,6 +1,6 @@
 use crate::bytes::read_chunk;
 use crate::{Chunk, ChunkType, RawChunk};
-use std::io;
+use std::{fmt, io};
 
 /// Returns an iterator over the chunks that follow the archive signature in a
 /// byte slice.
@@ -25,54 +25,79 @@ use std::io;
 /// use libpna::{Chunk, bytes as pna_bytes};
 /// use std::io;
 ///
-/// fn inspect_archive(archive: &[u8]) -> io::Result<()> {
+/// fn inspect_archive(archive: &[u8]) -> io::Result<&[u8]> {
 ///     let rest = pna_bytes::read_signature(archive)?;
 ///
-///     for chunk in pna_bytes::read_chunks(rest, u32::MAX) {
+///     let mut chunks = pna_bytes::read_chunks(rest, u32::MAX);
+///     for chunk in chunks.by_ref() {
 ///         let chunk = chunk?;
 ///         println!("{}", chunk.ty());
 ///     }
 ///
-///     Ok(())
+///     Ok(chunks.as_slice())
 /// }
 /// ```
 #[inline]
-pub fn read_chunks(
-    bytes: &[u8],
-    max_data_len: u32,
-) -> impl Iterator<Item = io::Result<RawChunk<&[u8]>>> {
-    struct Chunks<'a> {
-        bytes: &'a [u8],
-        max_data_len: u32,
-        done: bool,
-    }
-
-    impl<'a> Iterator for Chunks<'a> {
-        type Item = io::Result<RawChunk<&'a [u8]>>;
-
-        #[inline]
-        fn next(&mut self) -> Option<Self::Item> {
-            if self.done {
-                return None;
-            }
-            Some(match read_chunk(self.bytes, self.max_data_len) {
-                Ok((chunk, bytes)) => {
-                    self.done = chunk.ty() == ChunkType::AEND;
-                    self.bytes = bytes;
-                    Ok(chunk)
-                }
-                Err(error) => {
-                    self.done = true;
-                    Err(error)
-                }
-            })
-        }
-    }
-
-    Chunks {
+pub fn read_chunks(bytes: &[u8], max_data_len: u32) -> ReadChunks<'_> {
+    ReadChunks {
         bytes,
         max_data_len,
         done: false,
+    }
+}
+
+/// An iterator over the chunks of a PNA archive in a byte slice.
+///
+/// This iterator is created by [`read_chunks`].
+#[must_use = "iterators are lazy and do nothing unless consumed"]
+pub struct ReadChunks<'a> {
+    bytes: &'a [u8],
+    max_data_len: u32,
+    done: bool,
+}
+
+impl<'a> ReadChunks<'a> {
+    /// Returns the bytes following the last successfully read chunk.
+    ///
+    /// Before the first chunk, this is the entire input. After an
+    /// [`AEND`](ChunkType::AEND) chunk, this is the data following the archive.
+    /// If reading a chunk fails, the slice still starts at that chunk.
+    #[inline]
+    pub fn as_slice(&self) -> &'a [u8] {
+        self.bytes
+    }
+}
+
+impl fmt::Debug for ReadChunks<'_> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReadChunks")
+            .field("remaining_bytes", &self.bytes.len())
+            .field("max_data_len", &self.max_data_len)
+            .field("done", &self.done)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> Iterator for ReadChunks<'a> {
+    type Item = io::Result<RawChunk<&'a [u8]>>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        Some(match read_chunk(self.bytes, self.max_data_len) {
+            Ok((chunk, bytes)) => {
+                self.done = chunk.ty() == ChunkType::AEND;
+                self.bytes = bytes;
+                Ok(chunk)
+            }
+            Err(error) => {
+                self.done = true;
+                Err(error)
+            }
+        })
     }
 }
 
@@ -128,6 +153,47 @@ mod tests {
 
         assert!(chunks.next().unwrap().is_err());
         assert!(chunks.next().is_none());
+    }
+
+    #[test]
+    fn as_slice_tracks_successful_chunks_and_retains_the_tail_after_aend() {
+        let mut input = valid_chunk_bytes();
+        let first_end = input.len();
+        input.extend_from_slice(&raw_chunk_bytes(*b"AEND", &[]));
+        let archive_end = input.len();
+        input.extend_from_slice(b"tail");
+
+        let tail = {
+            let mut chunks: crate::bytes::ReadChunks<'_> = read_chunks(&input, u32::MAX);
+            assert!(std::ptr::eq(chunks.as_slice(), input.as_slice()));
+
+            assert_eq!(chunks.next().unwrap().unwrap().ty(), ChunkType::FDAT);
+            assert!(std::ptr::eq(chunks.as_slice(), &input[first_end..]));
+
+            assert_eq!(chunks.next().unwrap().unwrap().ty(), ChunkType::AEND);
+            let tail = chunks.as_slice();
+            assert!(chunks.next().is_none());
+            assert!(chunks.next().is_none());
+            assert!(std::ptr::eq(chunks.as_slice(), tail));
+            tail
+        };
+        assert!(std::ptr::eq(tail, &input[archive_end..]));
+    }
+
+    #[test]
+    fn as_slice_keeps_the_failed_chunk_and_everything_after_it() {
+        let mut input = valid_chunk_bytes();
+        let failed_start = input.len();
+        input.extend_from_slice(&valid_chunk_bytes());
+        *input.last_mut().unwrap() ^= 0xFF;
+        input.extend_from_slice(&raw_chunk_bytes(*b"AEND", &[]));
+
+        let mut chunks = read_chunks(&input, u32::MAX);
+        assert!(chunks.next().unwrap().is_ok());
+        assert!(chunks.next().unwrap().is_err());
+        assert!(std::ptr::eq(chunks.as_slice(), &input[failed_start..]));
+        assert!(chunks.next().is_none());
+        assert!(std::ptr::eq(chunks.as_slice(), &input[failed_start..]));
     }
 
     #[test]
