@@ -123,23 +123,19 @@ impl EntryHeader {
     }
 
     pub(crate) fn try_from_bytes(bytes: &[u8]) -> io::Result<Self> {
-        if bytes.len() < 6 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "entry header too short",
-            ));
-        }
+        let (header, name) = bytes
+            .split_first_chunk::<6>()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "entry header too short"))?;
         let path = EntryName::from_utf8_preserve_root(
-            std::str::from_utf8(&bytes[6..])
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
+            std::str::from_utf8(name).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
         );
         Ok(Self {
-            major: bytes[0],
-            minor: bytes[1],
-            data_kind: DataKind::from_byte(bytes[2]),
-            compression: Compression::from_byte(bytes[3]),
-            encryption: Encryption::from_byte(bytes[4]),
-            cipher_mode: CipherMode::from_byte(bytes[5]),
+            major: header[0],
+            minor: header[1],
+            data_kind: DataKind::from_byte(header[2]),
+            compression: Compression::from_byte(header[3]),
+            encryption: Encryption::from_byte(header[4]),
+            cipher_mode: CipherMode::from_byte(header[5]),
             sanitized_path: OnceLock::new(),
             name: path,
         })
