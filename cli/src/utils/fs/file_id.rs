@@ -1,4 +1,4 @@
-#[cfg(not(all(target_os = "wasi", target_env = "p2")))]
+#[cfg(not(all(target_os = "wasi", any(target_env = "p2", target_env = "p3"))))]
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use windows::{
     core::PCWSTR,
 };
 
-#[cfg(not(all(target_os = "wasi", target_env = "p2")))]
+#[cfg(not(all(target_os = "wasi", any(target_env = "p2", target_env = "p3"))))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct FileId(u64, u64); // (device, inode)
 
@@ -129,15 +129,15 @@ pub(crate) fn is_same_file(left: impl AsRef<Path>, right: impl AsRef<Path>) -> i
     Ok(get_file_id_and_nlinks(left, true)?.0 == get_file_id_and_nlinks(right, true)?.0)
 }
 
-#[cfg(all(target_os = "wasi", target_env = "p2"))]
+#[cfg(all(target_os = "wasi", any(target_env = "p2", target_env = "p3")))]
 pub(crate) fn is_same_file(left: impl AsRef<Path>, right: impl AsRef<Path>) -> io::Result<bool> {
     let resolver = preopen::Resolver::new();
     let left = resolver.open(left.as_ref(), true)?;
     let right = resolver.open(right.as_ref(), true)?;
-    Ok(left.is_same_object(&right))
+    Ok(preopen::is_same_object(&left, &right))
 }
 
-/// Path resolution against `wasi:filesystem` preopens for wasip2.
+/// Path resolution against `wasi:filesystem` preopens for wasip2 and wasip3.
 ///
 /// Guest paths are not directly usable with the descriptor-relative
 /// filesystem API, so each path is mapped to the preopen whose mount point
@@ -146,17 +146,37 @@ pub(crate) fn is_same_file(left: impl AsRef<Path>, right: impl AsRef<Path>) -> i
 /// relative paths are anchored at the current directory; only when the
 /// current directory is unavailable is a relative path tried as-is against
 /// every preopen.
-#[cfg(all(target_os = "wasi", target_env = "p2"))]
+#[cfg(all(target_os = "wasi", any(target_env = "p2", target_env = "p3")))]
 mod preopen {
     use super::io;
     use std::borrow::Cow;
     use std::path::Path;
-    use wasi::filesystem::{
+    #[cfg(target_env = "p2")]
+    use wasi::filesystem;
+    #[cfg(target_env = "p3")]
+    use wasip3::filesystem;
+
+    pub(super) use filesystem::types::Descriptor;
+    use filesystem::{
         preopens::get_directories,
-        types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags},
+        types::{DescriptorFlags, ErrorCode, OpenFlags, PathFlags},
     };
 
-    pub(super) fn wasi_error(code: ErrorCode) -> io::Error {
+    pub(super) fn link_count(descriptor: &Descriptor) -> io::Result<u64> {
+        let stat = descriptor.stat();
+        #[cfg(target_env = "p3")]
+        let stat = wasip3::wit_bindgen::block_on(stat);
+        Ok(stat.map_err(wasi_error)?.link_count)
+    }
+
+    pub(super) fn is_same_object(left: &Descriptor, right: &Descriptor) -> bool {
+        let same = left.is_same_object(right);
+        #[cfg(target_env = "p3")]
+        let same = wasip3::wit_bindgen::block_on(same);
+        same
+    }
+
+    fn wasi_error(code: ErrorCode) -> io::Error {
         match code {
             ErrorCode::NoEntry => io::Error::from(io::ErrorKind::NotFound),
             ErrorCode::Access => io::Error::from(io::ErrorKind::PermissionDenied),
@@ -264,12 +284,17 @@ mod preopen {
             };
             let mut last_err = io::Error::from(io::ErrorKind::NotFound);
             for (index, rel) in self.candidates(path)? {
-                match self.preopens[index].0.open_at(
+                #[cfg(target_env = "p2")]
+                let rel = rel.as_str();
+                let result = self.preopens[index].0.open_at(
                     path_flags,
-                    &rel,
+                    rel,
                     OpenFlags::empty(),
                     DescriptorFlags::empty(),
-                ) {
+                );
+                #[cfg(target_env = "p3")]
+                let result = wasip3::wit_bindgen::block_on(result);
+                match result {
                     Ok(descriptor) => return Ok(descriptor),
                     Err(e) => last_err = wasi_error(e),
                 }
@@ -431,8 +456,8 @@ mod preopen {
 pub(crate) struct HardlinkResolver {
     #[cfg(any(unix, windows, all(target_os = "wasi", target_env = "p1")))]
     seen: HashMap<FileId, HardlinkInfo>,
-    #[cfg(all(target_os = "wasi", target_env = "p2"))]
-    seen: Vec<(wasi::filesystem::types::Descriptor, HardlinkInfo)>,
+    #[cfg(all(target_os = "wasi", any(target_env = "p2", target_env = "p3")))]
+    seen: Vec<(preopen::Descriptor, HardlinkInfo)>,
     #[cfg(not(any(unix, windows, target_os = "wasi")))]
     seen: HashMap<FileId, PathBuf>,
 }
@@ -463,11 +488,11 @@ impl HardlinkResolver {
         Ok(None)
     }
 
-    /// On wasip2, `wasi:filesystem` deliberately does not expose device or
+    /// On wasip2 and wasip3, `wasi:filesystem` does not expose device or
     /// inode numbers to key a map with, and `is-same-object` is a pairwise
     /// comparison, so the resolver keeps the descriptor of each first-seen
     /// file and compares new files against them.
-    #[cfg(all(target_os = "wasi", target_env = "p2"))]
+    #[cfg(all(target_os = "wasi", any(target_env = "p2", target_env = "p3")))]
     #[inline]
     pub(crate) fn resolve(
         &mut self,
@@ -477,12 +502,12 @@ impl HardlinkResolver {
         // Open once so the link count and the identity being compared both
         // come from the same resolved object.
         let descriptor = preopen::Resolver::new().open(path, follow_symlink)?;
-        let nlinks = descriptor.stat().map_err(preopen::wasi_error)?.link_count;
+        let nlinks = preopen::link_count(&descriptor)?;
         if nlinks <= 1 {
             return Ok(None);
         }
         for (seen_descriptor, info) in &mut self.seen {
-            if descriptor.is_same_object(seen_descriptor) {
+            if preopen::is_same_object(&descriptor, seen_descriptor) {
                 info.archived_count += 1;
                 return Ok(Some(info.first_path.clone()));
             }
@@ -527,7 +552,7 @@ impl HardlinkResolver {
 
     /// Returns an iterator over files with incomplete hardlink sets.
     /// Each item is (first_path, expected_nlinks, archived_count).
-    #[cfg(all(target_os = "wasi", target_env = "p2"))]
+    #[cfg(all(target_os = "wasi", any(target_env = "p2", target_env = "p3")))]
     pub(crate) fn incomplete_links(&self) -> impl Iterator<Item = (&Path, u64, u64)> {
         self.seen.iter().filter_map(|(_, info)| {
             if info.archived_count < info.expected_nlinks {
@@ -546,5 +571,55 @@ impl HardlinkResolver {
     #[cfg(not(any(unix, windows, target_os = "wasi")))]
     pub(crate) fn incomplete_links(&self) -> impl Iterator<Item = (&Path, u64, u64)> {
         std::iter::empty()
+    }
+}
+
+#[cfg(all(test, target_os = "wasi", any(target_env = "p2", target_env = "p3")))]
+mod tests {
+    use super::{HardlinkResolver, is_same_file};
+    use std::{fs, io};
+
+    #[test]
+    fn file_identity_distinguishes_hard_links_from_equal_contents() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let file = dir.path().join("file");
+        let link = dir.path().join("link");
+        let symlink = dir.path().join("symlink");
+        let copy = dir.path().join("copy");
+        fs::write(&file, b"content").unwrap();
+        fs::hard_link(&file, &link).unwrap();
+        pna::fs::symlink("file", &symlink).unwrap();
+        fs::write(&copy, b"content").unwrap();
+
+        assert!(is_same_file(&file, &link).unwrap());
+        assert!(is_same_file(&file, &symlink).unwrap());
+        assert!(!is_same_file(&file, &copy).unwrap());
+        assert_eq!(
+            is_same_file(&file, dir.path().join("missing"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn hardlink_resolver_tracks_incomplete_sets() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let file = dir.path().join("file");
+        let link = dir.path().join("link");
+        let copy = dir.path().join("copy");
+        fs::write(&file, b"content").unwrap();
+        fs::hard_link(&file, &link).unwrap();
+        fs::write(&copy, b"content").unwrap();
+
+        let mut resolver = HardlinkResolver::default();
+        assert_eq!(resolver.resolve(&file, false).unwrap(), None);
+        assert_eq!(resolver.resolve(&copy, false).unwrap(), None);
+        assert_eq!(
+            resolver.incomplete_links().collect::<Vec<_>>(),
+            [(file.as_path(), 2, 1)]
+        );
+        assert_eq!(resolver.resolve(&link, false).unwrap(), Some(file));
+        assert_eq!(resolver.incomplete_links().next(), None);
     }
 }
