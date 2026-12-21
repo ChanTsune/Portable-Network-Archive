@@ -220,9 +220,9 @@ fn rewrite_content_keyword_line(line: &[u8], out: &mut Vec<u8>) {
         }
 
         let token = &line[token_start..idx];
-        if token.starts_with(b"content=") {
+        if let Some(value) = token.strip_prefix(b"content=") {
             out.extend_from_slice(b"contents=");
-            out.extend_from_slice(&token[b"content=".len()..]);
+            out.extend_from_slice(value);
         } else {
             out.extend_from_slice(token);
         }
