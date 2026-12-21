@@ -901,6 +901,20 @@ where
     }
 }
 
+pub(crate) fn parse_normal_header(data: &[u8]) -> io::Result<EntryHeader> {
+    let header = EntryHeader::try_from(data)?;
+    if header.major != 0 || header.minor != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "entry version {}.{} is not supported",
+                header.major, header.minor
+            ),
+        ));
+    }
+    Ok(header)
+}
+
 impl<T> NormalEntry<T>
 where
     RawChunk<T>: Chunk,
@@ -930,22 +944,13 @@ where
                     ),
                 ));
             }
-            EntryHeader::try_from(first_chunk.data())?
+            parse_normal_header(first_chunk.data())?
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("`{}` chunk not found", ChunkType::FHED),
             ));
         };
-        if header.major != 0 || header.minor != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!(
-                    "entry version {}.{} is not supported",
-                    header.major, header.minor
-                ),
-            ));
-        }
         let mut compressed_size = 0;
         let mut extra = vec![];
         let mut data = vec![];

@@ -175,6 +175,7 @@ const DECOMPRESS_BUFFER_SIZE: usize = 32 * 1024;
 pub(crate) fn decompress_reader<R: Read>(
     reader: R,
     compression: Compression,
+    limits: Option<(u32, u64)>,
 ) -> io::Result<DecompressReader<R>> {
     let reader = io::BufReader::with_capacity(DECOMPRESS_BUFFER_SIZE, reader);
     Ok(match compression {
@@ -182,8 +183,23 @@ pub(crate) fn decompress_reader<R: Read>(
         Compression::DEFLATE => {
             DecompressReader::Deflate(flate2::bufread::ZlibDecoder::new(reader))
         }
-        Compression::ZSTANDARD => DecompressReader::ZStd(zstd::Decoder::with_buffer(reader)?),
-        Compression::XZ => DecompressReader::Xz(liblzma::bufread::XzDecoder::new(reader)),
+        Compression::ZSTANDARD => {
+            let mut decoder = zstd::Decoder::with_buffer(reader)?;
+            if let Some((window, _)) = limits {
+                decoder.window_log_max(window)?;
+            }
+            DecompressReader::ZStd(decoder)
+        }
+        Compression::XZ => {
+            let decoder = if let Some((_, memory)) = limits {
+                let stream = liblzma::stream::Stream::new_stream_decoder(memory, 0)
+                    .map_err(io::Error::other)?;
+                liblzma::bufread::XzDecoder::new_stream(reader, stream)
+            } else {
+                liblzma::bufread::XzDecoder::new(reader)
+            };
+            DecompressReader::Xz(decoder)
+        }
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -205,6 +221,24 @@ impl<R: Read> EntryReader<R> {
         options: impl ReadOption,
         header: impl crate::Chunk,
     ) -> io::Result<Self> {
+        Self::with_limits(
+            source,
+            (compression, encryption, mode),
+            phsf,
+            options,
+            header,
+            None,
+        )
+    }
+
+    pub(crate) fn with_limits(
+        source: R,
+        (compression, encryption, mode): (Compression, Encryption, CipherMode),
+        phsf: Option<&str>,
+        options: impl ReadOption,
+        header: impl crate::Chunk,
+        limits: Option<(u32, u64)>,
+    ) -> io::Result<Self> {
         let source = decrypt_reader(
             source,
             encryption,
@@ -214,7 +248,11 @@ impl<R: Read> EntryReader<R> {
             header.ty(),
             header.data(),
         )?;
-        Ok(Self(decompress_reader(source, compression)?))
+        Ok(Self(decompress_reader(source, compression, limits)?))
+    }
+
+    pub(crate) fn finish(self) -> io::Result<R> {
+        self.0.finish()?.finish()
     }
 }
 

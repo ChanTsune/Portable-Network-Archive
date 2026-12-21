@@ -2,9 +2,11 @@
 
 mod slice;
 
+#[cfg(feature = "unstable-async")]
+use crate::Chunk;
 use crate::{
     archive::{Archive, ArchiveHeader},
-    chunk::{Chunk, ChunkType, RawChunk},
+    chunk::{ChunkType, RawChunk},
     entry::{Entry, NormalEntry, RawEntry, ReadEntry, ReadOptions, SolidIntoEntries},
 };
 use std::{
@@ -12,15 +14,19 @@ use std::{
     mem::swap,
 };
 
+pub(super) fn next_archive_number(current: &ArchiveHeader) -> io::Result<u32> {
+    current
+        .archive_number
+        .checked_add(1)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "archive number overflow"))
+}
+
 /// Verifies that `next` is the archive that follows `current` as its next part.
 pub(super) fn verify_next_archive_number(
     current: &ArchiveHeader,
     next: &ArchiveHeader,
 ) -> io::Result<()> {
-    let expected = current
-        .archive_number
-        .checked_add(1)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "archive number overflow"))?;
+    let expected = next_archive_number(current)?;
     if expected != next.archive_number {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -517,7 +523,7 @@ mod tests {
     #[cfg(all(target_family = "wasm", target_os = "unknown"))]
     use wasm_bindgen_test::wasm_bindgen_test as test;
 
-    fn chunk_bytes(chunk: impl Chunk) -> Vec<u8> {
+    fn chunk_bytes(chunk: impl crate::Chunk) -> Vec<u8> {
         let mut bytes = Vec::new();
         crate::io::write_chunk(&mut bytes, chunk).unwrap();
         bytes
