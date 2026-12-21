@@ -75,11 +75,9 @@ fn list_archive_chunks(args: ListCommand) -> anyhow::Result<()> {
     let include: HashSet<pna::ChunkType> = args.ty.iter().map(|ty| ty.0).collect();
     let exclude: HashSet<pna::ChunkType> = args.exclude_ty.iter().map(|ty| ty.0).collect();
     let mut offset = pna::PNA_SIGNATURE.len();
-    let mut idx = 0;
-    for chunk in pna::read_as_chunks(archive)? {
+    for (idx, chunk) in (1..).zip(pna::read_as_chunks(archive)?) {
         let chunk = chunk?;
         let ty = chunk.ty();
-        idx += 1;
         let accepted = (include.is_empty() || include.contains(&ty)) && !exclude.contains(&ty);
         if accepted {
             builder.push_record(
