@@ -108,7 +108,7 @@ jobs:
       matrix:
         include:
           # no versioned tag is published upstream; pinned to the current `latest` digest
-          - container: redoxos/redoxer:latest@sha256:cc4a8322efcb5272230b1f84f70f72690f675ad5d56cebf235aef7b98c387f68
+          - container: redoxos/redoxer:latest@sha256:b98acb4b324ca1864e6a4f589e1762379274a2c98fc08b75123a236b372b7830
             target: x86_64-unknown-redox
     runs-on: ubuntu-latest
     timeout-minutes: 150
