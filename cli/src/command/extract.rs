@@ -937,7 +937,8 @@ impl SecuritySkips {
             line.push('"');
         }
         if self.count > self.samples.len() {
-            line.push_str(&format!(", and {} more", self.count - self.samples.len()));
+            use std::fmt::Write;
+            let _ = write!(line, ", and {} more", self.count - self.samples.len());
         }
         eprintln!("{line}");
     }
