@@ -5,7 +5,6 @@ use crate::{
         security::{SecurityDescriptor, Sid, SidType},
     },
 };
-use field_offset::offset_of;
 use std::{io, mem, path::Path, ptr::null_mut};
 use windows::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACE_FLAGS, ACE_HEADER, ACL as Win32ACL, ACL_REVISION_DS,
@@ -81,8 +80,9 @@ impl ACL {
             let ace = match unsafe { *header }.AceType as u32 {
                 ACCESS_ALLOWED_ACE_TYPE => {
                     let entry_ptr: *mut ACCESS_ALLOWED_ACE = header as *mut ACCESS_ALLOWED_ACE;
-                    let sid_offset = offset_of!(ACCESS_ALLOWED_ACE => SidStart);
-                    let p_sid = PSID(sid_offset.apply_ptr_mut(entry_ptr) as _);
+                    let p_sid = PSID(unsafe {
+                        entry_ptr.byte_add(mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart))
+                    } as _);
                     let sid = Sid::try_from(p_sid)?;
                     ACLEntry {
                         ace_type: AceType::AccessAllow,
@@ -94,8 +94,9 @@ impl ACL {
                 }
                 ACCESS_DENIED_ACE_TYPE => {
                     let entry_ptr: *mut ACCESS_DENIED_ACE = header as *mut ACCESS_DENIED_ACE;
-                    let sid_offset = offset_of!(ACCESS_DENIED_ACE => SidStart);
-                    let p_sid = PSID(sid_offset.apply_ptr_mut(entry_ptr) as _);
+                    let p_sid = PSID(unsafe {
+                        entry_ptr.byte_add(mem::offset_of!(ACCESS_DENIED_ACE, SidStart))
+                    } as _);
                     let sid = Sid::try_from(p_sid)?;
                     ACLEntry {
                         ace_type: AceType::AccessDeny,
