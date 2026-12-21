@@ -17,9 +17,7 @@ impl Ignore {
         // Walk from the directory containing the path (or the path itself if it is a
         // dir) up to root, checking each directory's .gitignore in turn; the first
         // directory with a matching rule decides the result, so the closest one wins.
-        let mut cur_dir_opt = if is_dir { Some(path) } else { path.parent() };
-
-        while let Some(dir) = cur_dir_opt {
+        for dir in path.ancestors().skip(usize::from(!is_dir)) {
             if let Some(gi) = self.by_dir.get(dir) {
                 let rel = path.strip_prefix(dir).unwrap_or(path);
                 let m = gi.matched(rel, is_dir);
@@ -30,7 +28,6 @@ impl Ignore {
                     return false;
                 }
             }
-            cur_dir_opt = dir.parent();
         }
         false
     }
