@@ -202,11 +202,9 @@ pub fn copy_dir_all(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> io::Result<
 pub fn remove_with_empty_parents(path: impl AsRef<Path>) -> io::Result<()> {
     fn inner(path: &Path) -> io::Result<()> {
         pna::fs::remove_path_all(path)?;
-        let mut current_path = path;
-        while let Some(dir) = current_path.parent() {
+        for dir in path.ancestors().skip(1) {
             if fs::read_dir(dir)?.next().is_none() {
                 fs::remove_dir(dir)?;
-                current_path = dir;
             } else {
                 break;
             }
