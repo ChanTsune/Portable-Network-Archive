@@ -190,7 +190,10 @@ impl<R: Read> Read for MtreeNormalizer<R> {
 
 /// `/set` directives are intentionally processed because they carry keyword defaults.
 fn rewrite_content_keyword_line(line: &[u8], out: &mut Vec<u8>) {
-    if line.is_empty() || line[0] == b'#' {
+    let Some(&first) = line.first() else {
+        return;
+    };
+    if first == b'#' {
         out.extend_from_slice(line);
         return;
     }
