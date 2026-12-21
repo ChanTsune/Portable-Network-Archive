@@ -84,7 +84,9 @@ jobs:
           cargo test -p libpna --locked --target "$TARGET" -- --nocapture
         env:
           TARGET: ${{ matrix.target }}
-      - if: ${{ startsWith(matrix.rust, 'nightly') && (matrix.target == 'wasm32-wasip1' || matrix.target == 'wasm32-wasip2') }}
+      - if: >-
+          ${{ startsWith(matrix.rust, 'nightly') &&
+              (matrix.target == 'wasm32-wasip1' || matrix.target == 'wasm32-wasip2' || matrix.target == 'wasm32-wasip3') }}
         name: Run CLI tests
         run: |
           cargo test --locked --target "$TARGET" -- --nocapture
