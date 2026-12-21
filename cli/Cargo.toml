@@ -79,7 +79,6 @@ windows = { version = "0.101.0", features = [
   "Win32_System_IO",
   "Wdk_Storage_FileSystem",
 ] }
-field-offset = { version = "0.3.6", optional = true }
 
 [dev-dependencies]
 maplit = "1.0.2"
@@ -96,7 +95,6 @@ predicates = "3.1.4"
 [features]
 acl = [
     "dep:exacl",
-    "dep:field-offset",
     "windows/Win32_System_SystemServices",
 ]
 memmap = ["dep:memmap2"]
