@@ -633,16 +633,13 @@ mod tests {
                 .as_bytes()
             )
             .unwrap(),
-            maplit::hashmap! {
-                "path/to/file1".into() =>
-                vec![
-                    attr("user.a", b"abc", 0),
-                    attr("user.b", &[1, 2], 0),
-                ],
-                "path/to/file2".into() =>
-                vec![attr("user.c", b"abc", 0)],
-
-            }
+            HashMap::from([
+                (
+                    "path/to/file1".into(),
+                    vec![attr("user.a", b"abc", 0), attr("user.b", &[1, 2], 0),],
+                ),
+                ("path/to/file2".into(), vec![attr("user.c", b"abc", 0)]),
+            ])
         );
     }
 
