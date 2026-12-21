@@ -256,7 +256,7 @@ impl Sid {
     pub(crate) fn to_sid_string(&self) -> io::Result<String> {
         let mut raw_str = PWSTR::null();
         unsafe { ConvertSidToStringSidW(self.as_psid(), &mut raw_str) }?;
-        let raw_str = scopeguard::guard(raw_str, |raw_str| {
+        let raw_str = std::mem::DropGuard::new(raw_str, |raw_str| {
             unsafe { LocalFree(Some(HLOCAL(raw_str.as_ptr().cast()))) };
         });
         unsafe { raw_str.to_string() }.map_err(io::Error::other)
@@ -275,7 +275,7 @@ impl FromStr for Sid {
         let mut psid = PSID::default();
         let s = encode_wide(s.as_ref())?;
         unsafe { ConvertStringSidToSidW(PCWSTR::from_raw(s.as_ptr()), &mut psid as _) }?;
-        let sid = scopeguard::guard(psid, |sid| {
+        let sid = std::mem::DropGuard::new(psid, |sid| {
             unsafe { LocalFree(Some(HLOCAL(sid.0))) };
         });
         Self::try_from(*sid)

@@ -129,7 +129,7 @@ pub(crate) mod copyfile {
         let temp_dir = std::env::temp_dir();
         let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let temp_file = temp_dir.join(format!("pna_appledouble_{}_{counter}", std::process::id()));
-        let clean = scopeguard::guard(&temp_file, |path| {
+        let clean = std::mem::DropGuard::new(&temp_file, |path| {
             let _ = fs::remove_file(path);
         });
 
@@ -157,7 +157,7 @@ pub(crate) mod copyfile {
         let temp_dir = std::env::temp_dir();
         let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let temp_file = temp_dir.join(format!("pna_appledouble_{}_{counter}", std::process::id()));
-        let clean = scopeguard::guard(&temp_file, |path| {
+        let clean = std::mem::DropGuard::new(&temp_file, |path| {
             let _ = fs::remove_file(path);
         });
         {

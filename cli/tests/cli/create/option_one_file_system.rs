@@ -44,10 +44,12 @@ mod platform {
         fs::create_dir_all("option_one_file_system_mount/in/subdir").unwrap();
 
         // Defer cleanup to ensure it runs even if the test panics.
-        scopeguard::defer! {
-            let _ = Command::new("umount").arg("option_one_file_system_mount/in/subdir").status();
+        let _cleanup = std::mem::DropGuard::new((), |()| {
+            let _ = Command::new("umount")
+                .arg("option_one_file_system_mount/in/subdir")
+                .status();
             let _ = fs::remove_dir_all("option_one_file_system_mount");
-        };
+        });
 
         fs::write("option_one_file_system_mount/in/main_file.txt", "main fs").unwrap();
 
