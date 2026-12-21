@@ -258,3 +258,58 @@ fn normal_body_crosses_parts_from_the_existing_split_writer() {
     assert!(entries.next_entry().unwrap().is_none());
     assert!(entries.into_inner().is_empty());
 }
+
+#[test]
+fn truncated_codecs_cannot_finish_a_structurally_complete_entry() {
+    for compression in [
+        Compression::DEFLATE,
+        Compression::ZSTANDARD,
+        Compression::XZ,
+    ] {
+        let archive = built(compression, Encryption::NO, CipherMode::CTR, PAYLOAD);
+        let mut input = archive.as_slice();
+        libpna::io::read_signature(&mut input).unwrap();
+        let mut rewritten = libpna::PNA_SIGNATURE.to_vec();
+        loop {
+            let chunk = libpna::io::read_chunk(&mut input, u32::MAX).unwrap();
+            let ty = libpna::Chunk::ty(&chunk);
+            let data = libpna::Chunk::data(&chunk);
+            let data = if ty == libpna::ChunkType::FDAT {
+                &data[..data.len() - 1]
+            } else {
+                data
+            };
+            libpna::io::write_chunk(&mut rewritten, (ty, data)).unwrap();
+            if ty == libpna::ChunkType::AEND {
+                break;
+            }
+        }
+        let archive = Archive::read_header(rewritten.as_slice()).unwrap();
+        let mut cursor = archive.into_streaming_entries(StreamLimits::new(17, 4096, 64));
+        let Some(StreamingReadEntry::Normal(entry)) = cursor.next_entry().unwrap() else {
+            panic!("expected normal entry");
+        };
+        let reader = entry.reader(ReadOptions::builder().build()).unwrap();
+        assert!(
+            reader.finish().is_err(),
+            "{compression:?} must not treat a truncated codec stream as complete"
+        );
+    }
+}
+
+#[test]
+fn abandoned_reader_cannot_advance_into_the_same_entry() {
+    let bytes = built(Compression::NO, Encryption::NO, CipherMode::CTR, PAYLOAD);
+    let archive = Archive::read_header(bytes.as_slice()).unwrap();
+    let mut cursor = archive.into_streaming_entries(StreamLimits::new(3, 4096, 64));
+    let Some(StreamingReadEntry::Normal(entry)) = cursor.next_entry().unwrap() else {
+        panic!("expected normal entry");
+    };
+    let mut reader = entry.reader(ReadOptions::builder().build()).unwrap();
+    let mut first = [0; 1];
+    reader.read_exact(&mut first).unwrap();
+    assert_eq!(first, [PAYLOAD[0]]);
+    drop(reader);
+    let tail = cursor.next_entry();
+    assert!(matches!(tail, Err(e) if e.kind() == io::ErrorKind::InvalidInput));
+}
