@@ -7,10 +7,7 @@ use crate::{
     chunk::{Chunk, ChunkType, RawChunk},
     entry::{Entry, NormalEntry, RawEntry, ReadEntry, ReadOptions, SolidIntoEntries},
 };
-use std::{
-    io::{self, Read, Seek},
-    mem::swap,
-};
+use std::io::{self, Read, Seek};
 
 /// Verifies that `next` is the archive that follows `current` as its next part.
 fn verify_next_archive_number(current: &ArchiveHeader, next: &ArchiveHeader) -> io::Result<()> {
@@ -63,8 +60,7 @@ impl<R: Read> Archive<R> {
     ///
     /// Returns an error if an I/O error occurs while reading from the archive.
     fn next_raw_item(&mut self) -> io::Result<Option<RawEntry>> {
-        let mut chunks = Vec::new();
-        swap(&mut self.buf, &mut chunks);
+        let mut chunks = std::mem::take(&mut self.buf);
         let max_chunk_size = self.max_chunk_size.map_or(u32::MAX, |max| max.get());
         loop {
             let chunk = crate::io::read_chunk(&mut self.inner, max_chunk_size)?;
@@ -232,8 +228,7 @@ impl<R: futures_io::AsyncRead + Unpin> Archive<R> {
     }
 
     async fn next_raw_item_async(&mut self) -> io::Result<Option<RawEntry>> {
-        let mut chunks = Vec::new();
-        swap(&mut self.buf, &mut chunks);
+        let mut chunks = std::mem::take(&mut self.buf);
         let max_chunk_size = self.max_chunk_size.map_or(u32::MAX, |max| max.get());
         loop {
             let chunk = crate::async_io::read_chunk(&mut self.inner, max_chunk_size).await?;

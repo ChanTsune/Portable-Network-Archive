@@ -42,9 +42,10 @@ impl<'d> Archive<&'d [u8]> {
     ///
     /// Returns an error if an I/O error occurs while reading from the archive.
     fn next_raw_item_slice(&mut self) -> io::Result<Option<RawEntry<Cow<'d, [u8]>>>> {
-        let mut chunks = Vec::new();
-        std::mem::swap(&mut self.buf, &mut chunks);
-        let mut chunks = chunks.into_iter().map(Into::into).collect::<Vec<_>>();
+        let mut chunks = std::mem::take(&mut self.buf)
+            .into_iter()
+            .map(Into::into)
+            .collect::<Vec<_>>();
         let max_chunk_size = self.max_chunk_size.map_or(u32::MAX, |max| max.get());
         loop {
             let (chunk, r) = crate::bytes::read_chunk(self.inner, max_chunk_size)?;
