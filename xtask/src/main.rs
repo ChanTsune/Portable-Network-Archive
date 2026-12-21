@@ -431,8 +431,7 @@ fn convert_zip_entry<R: Read + io::Seek, W: Write>(
         builder.metadata(zip_entry_metadata(entry, mtime));
         archive.add_entry(builder.build()?)?;
     } else if entry.is_symlink() {
-        let mut target = String::new();
-        entry.read_to_string(&mut target)?;
+        let target = io::read_to_string(&mut *entry)?;
         let mut builder = libpna::SymlinkEntryBuilder::new(
             entry_name,
             libpna::EntryReference::from_utf8_preserve_root(&target),

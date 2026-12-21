@@ -1,9 +1,5 @@
 use nix::unistd::{Gid, Uid};
-use std::{
-    fs::OpenOptions,
-    io::{self, Read},
-    os::unix::fs::OpenOptionsExt,
-};
+use std::{fs::OpenOptions, io, os::unix::fs::OpenOptionsExt};
 
 fn split_columns(line: &str) -> std::str::Split<'_, char> {
     if line.contains(';') {
@@ -14,13 +10,11 @@ fn split_columns(line: &str) -> std::str::Split<'_, char> {
 }
 
 fn read_account_db(path: &str) -> io::Result<String> {
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_SHLOCK)
         .open(path)?;
-    let mut contents = String::new();
-    file.read_to_string(&mut contents)?;
-    Ok(contents)
+    io::read_to_string(file)
 }
 
 pub(crate) struct User {
