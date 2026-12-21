@@ -13,7 +13,10 @@ use std::{
 };
 
 /// Verifies that `next` is the archive that follows `current` as its next part.
-fn verify_next_archive_number(current: &ArchiveHeader, next: &ArchiveHeader) -> io::Result<()> {
+pub(super) fn verify_next_archive_number(
+    current: &ArchiveHeader,
+    next: &ArchiveHeader,
+) -> io::Result<()> {
     let expected = current
         .archive_number
         .checked_add(1)
@@ -30,6 +33,26 @@ fn verify_next_archive_number(current: &ArchiveHeader, next: &ArchiveHeader) -> 
     Ok(())
 }
 
+pub(super) fn read_part_header(reader: &mut impl Read) -> io::Result<ArchiveHeader> {
+    crate::io::read_signature(reader)?;
+    let (len, ty) = crate::io::read_chunk_header(reader, u32::MAX)?;
+    if ty != ChunkType::AHED {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unexpected chunk `{ty}`"),
+        ));
+    }
+    let mut data = [0; 8];
+    if len != data.len() as u32 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "archive header data must be eight bytes",
+        ));
+    }
+    crate::io::ChunkBody::new(len, ty).read(reader, &mut data)?;
+    Ok(ArchiveHeader::from_bytes(&data))
+}
+
 impl<R: Read> Archive<R> {
     /// Reads the archive header and creates a reader for its entries.
     ///
@@ -43,15 +66,7 @@ impl<R: Read> Archive<R> {
     }
 
     fn read_header_with_buffer(mut reader: R, buf: Vec<RawChunk>) -> io::Result<Self> {
-        crate::io::read_signature(&mut reader)?;
-        let chunk = crate::io::read_chunk(&mut reader, u32::MAX)?;
-        if chunk.ty != ChunkType::AHED {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("unexpected chunk `{}`", chunk.ty),
-            ));
-        }
-        let header = ArchiveHeader::try_from_bytes(chunk.data())?;
+        let header = read_part_header(&mut reader)?;
         Ok(Self::with_buffer(reader, header, buf))
     }
 
@@ -506,6 +521,18 @@ mod tests {
         let mut bytes = Vec::new();
         crate::io::write_chunk(&mut bytes, chunk).unwrap();
         bytes
+    }
+
+    #[test]
+    fn read_header_rejects_oversized_ahed_without_requesting_payload() {
+        let mut input = Vec::from(crate::PNA_SIGNATURE);
+        input.extend_from_slice(&9u32.to_be_bytes());
+        input.extend_from_slice(b"AHED");
+        let mut input = input.as_slice();
+        let Err(error) = Archive::read_header(&mut input) else {
+            panic!("oversized archive header was accepted");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
