@@ -1,6 +1,5 @@
 use crate::utils::{EmbedExt, LibSourceCode, diff::assert_dirs_equal, setup};
 use assert_cmd::cargo::cargo_bin_cmd;
-use itertools::Itertools;
 
 // Native commands (pna create/extract) require --keep-permission to store permissions
 const FS_KEEP_OPTIONS: &[Option<&str>] = &[Some("--keep-permission"), Some("--keep-xattr")];
@@ -42,7 +41,7 @@ fn combination_fs() {
     setup();
     LibSourceCode::extract_all("combination_fs/in/").unwrap();
     fn inner(options: Vec<&str>) {
-        let joined_options = options.iter().join("");
+        let joined_options = options.concat();
 
         let mut cmd = cargo_bin_cmd!("pna");
         cmd.args(
@@ -113,7 +112,7 @@ fn combination_bsdtar() {
     setup();
     LibSourceCode::extract_all("combination_bsdtar/in/").unwrap();
     fn inner(options: Vec<&str>) {
-        let joined_options = options.iter().join("");
+        let joined_options = options.concat();
 
         let mut cmd = cargo_bin_cmd!("pna");
         cmd.args(
