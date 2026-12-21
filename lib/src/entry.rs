@@ -31,7 +31,6 @@ use crate::{
     ext::time::DurationExt,
     io::WriteChunk,
     util::io::ChainReader,
-    util::slice::skip_while,
 };
 use std::{
     borrow::Cow,
@@ -1001,7 +1000,11 @@ where
         }
         if let Some(raw_file_size) = self.metadata.raw_file_size {
             let bytes = raw_file_size.to_be_bytes();
-            written += writer.write_chunk((ChunkType::fSIZ, skip_while(&bytes, |i| *i == 0)))?;
+            let start = bytes
+                .iter()
+                .position(|&byte| byte != 0)
+                .unwrap_or(bytes.len());
+            written += writer.write_chunk((ChunkType::fSIZ, &bytes[start..]))?;
         }
         written += write_metadata_facets(writer, &self.metadata)?;
         if let Some(phsf) = self.phsf {
