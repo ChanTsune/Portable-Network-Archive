@@ -195,6 +195,29 @@ pub(crate) fn decompress_reader<R: Read>(
 
 pub(crate) struct EntryReader<R: Read>(pub(crate) DecompressReader<DecryptReader<R>>);
 
+impl<R: Read> EntryReader<R> {
+    pub(crate) fn new(
+        source: R,
+        compression: Compression,
+        encryption: Encryption,
+        mode: CipherMode,
+        phsf: Option<&str>,
+        options: impl ReadOption,
+        header: impl crate::Chunk,
+    ) -> io::Result<Self> {
+        let source = decrypt_reader(
+            source,
+            encryption,
+            mode,
+            phsf,
+            options,
+            header.ty(),
+            header.data(),
+        )?;
+        Ok(Self(decompress_reader(source, compression)?))
+    }
+}
+
 impl<R: Read> Read for EntryReader<R> {
     #[inline]
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
