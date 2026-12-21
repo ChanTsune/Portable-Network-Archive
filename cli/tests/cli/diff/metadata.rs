@@ -114,7 +114,7 @@ fn diff_ignores_directory_mtime_by_default() {
     .success();
 
     let new_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(86400); // 1970-01-02
-    filetime::set_file_mtime(&subdir, filetime::FileTime::from_system_time(new_mtime)).unwrap();
+    std::fs::set_times(&subdir, std::fs::FileTimes::new().set_modified(new_mtime)).unwrap();
 
     cargo_bin_cmd!("pna")
         .args(["experimental", "diff", "-f", &archive_path])
@@ -154,7 +154,7 @@ fn diff_detects_directory_mtime_with_full_compare() {
     .success();
 
     let new_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(86400); // 1970-01-02
-    filetime::set_file_mtime(&subdir, filetime::FileTime::from_system_time(new_mtime)).unwrap();
+    std::fs::set_times(&subdir, std::fs::FileTimes::new().set_modified(new_mtime)).unwrap();
 
     cargo_bin_cmd!("pna")
         .args([
@@ -185,9 +185,9 @@ fn diff_ignores_subsecond_when_archive_has_whole_second_mtime() {
     fs::write(&file_path, "content").unwrap();
 
     let whole_second = SystemTime::UNIX_EPOCH + Duration::from_secs(86400);
-    filetime::set_file_mtime(
+    std::fs::set_times(
         &file_path,
-        filetime::FileTime::from_system_time(whole_second),
+        std::fs::FileTimes::new().set_modified(whole_second),
     )
     .unwrap();
 
@@ -205,7 +205,11 @@ fn diff_ignores_subsecond_when_archive_has_whole_second_mtime() {
         .success();
 
     let with_nanos = whole_second + Duration::from_nanos(123_456_789);
-    filetime::set_file_mtime(&file_path, filetime::FileTime::from_system_time(with_nanos)).unwrap();
+    std::fs::set_times(
+        &file_path,
+        std::fs::FileTimes::new().set_modified(with_nanos),
+    )
+    .unwrap();
     skip_unless!(
         "mtime_nanos",
         fs::symlink_metadata(&file_path)
@@ -239,9 +243,9 @@ fn diff_detects_subsecond_difference_when_archive_stores_nanoseconds() {
 
     let whole_second = SystemTime::UNIX_EPOCH + Duration::from_secs(86400);
     let archived_time = whole_second + Duration::from_nanos(123_456_789);
-    filetime::set_file_mtime(
+    std::fs::set_times(
         &file_path,
-        filetime::FileTime::from_system_time(archived_time),
+        std::fs::FileTimes::new().set_modified(archived_time),
     )
     .unwrap();
     skip_unless!(
@@ -267,9 +271,9 @@ fn diff_detects_subsecond_difference_when_archive_stores_nanoseconds() {
         .success();
 
     let different_nanos = whole_second + Duration::from_nanos(987_654_321);
-    filetime::set_file_mtime(
+    std::fs::set_times(
         &file_path,
-        filetime::FileTime::from_system_time(different_nanos),
+        std::fs::FileTimes::new().set_modified(different_nanos),
     )
     .unwrap();
     skip_unless!(
@@ -305,9 +309,9 @@ fn diff_accepts_exact_nanosecond_roundtrip() {
 
     let archived_time =
         SystemTime::UNIX_EPOCH + Duration::from_secs(86400) + Duration::from_nanos(123_456_789);
-    filetime::set_file_mtime(
+    std::fs::set_times(
         &file_path,
-        filetime::FileTime::from_system_time(archived_time),
+        std::fs::FileTimes::new().set_modified(archived_time),
     )
     .unwrap();
     skip_unless!(
@@ -355,9 +359,9 @@ fn diff_ignores_end_of_second_when_archive_has_whole_second_mtime() {
     fs::write(&file_path, "content").unwrap();
 
     let whole_second = SystemTime::UNIX_EPOCH + Duration::from_secs(86400);
-    filetime::set_file_mtime(
+    std::fs::set_times(
         &file_path,
-        filetime::FileTime::from_system_time(whole_second),
+        std::fs::FileTimes::new().set_modified(whole_second),
     )
     .unwrap();
 
@@ -375,9 +379,9 @@ fn diff_ignores_end_of_second_when_archive_has_whole_second_mtime() {
         .success();
 
     let end_of_second = whole_second + Duration::from_nanos(999_999_999);
-    filetime::set_file_mtime(
+    std::fs::set_times(
         &file_path,
-        filetime::FileTime::from_system_time(end_of_second),
+        std::fs::FileTimes::new().set_modified(end_of_second),
     )
     .unwrap();
     skip_unless!(
@@ -411,9 +415,9 @@ fn diff_detects_next_second_when_archive_has_whole_second_mtime() {
     fs::write(&file_path, "content").unwrap();
 
     let whole_second = SystemTime::UNIX_EPOCH + Duration::from_secs(86400);
-    filetime::set_file_mtime(
+    std::fs::set_times(
         &file_path,
-        filetime::FileTime::from_system_time(whole_second),
+        std::fs::FileTimes::new().set_modified(whole_second),
     )
     .unwrap();
 
@@ -431,9 +435,9 @@ fn diff_detects_next_second_when_archive_has_whole_second_mtime() {
         .success();
 
     let next_second = whole_second + Duration::from_secs(1);
-    filetime::set_file_mtime(
+    std::fs::set_times(
         &file_path,
-        filetime::FileTime::from_system_time(next_second),
+        std::fs::FileTimes::new().set_modified(next_second),
     )
     .unwrap();
 

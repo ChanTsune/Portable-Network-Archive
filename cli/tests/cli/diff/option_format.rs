@@ -285,9 +285,11 @@ fn diff_with_format_jsonl_and_metadata_differences() {
         std::os::unix::fs::PermissionsExt::from_mode(0o700),
     )
     .unwrap();
-    filetime::set_file_mtime(
+    std::fs::set_times(
         &file_path,
-        filetime::FileTime::from_unix_time(946_684_800, 0),
+        std::fs::FileTimes::new().set_modified(
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800),
+        ),
     )
     .unwrap();
 

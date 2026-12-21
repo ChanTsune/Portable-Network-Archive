@@ -71,7 +71,7 @@ fn archive_path(base: &Path) -> PathBuf {
 
 fn set_mtime(path: impl AsRef<Path>, secs: i64) {
     let t = SystemTime::UNIX_EPOCH + Duration::from_secs(secs as u64);
-    filetime::set_file_mtime(path, filetime::FileTime::from_system_time(t)).unwrap();
+    std::fs::set_times(path, std::fs::FileTimes::new().set_modified(t)).unwrap();
 }
 
 fn pna_dur(secs: i64) -> PnaDuration {

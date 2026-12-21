@@ -169,8 +169,7 @@ fn extract_symlink_with_keep_timestamp() {
         PathBuf::from("target.txt"),
     );
     // WASM targets other than emscripten do not support path-based timestamp
-    // restoration (filetime crate limitation); restore_path_timestamps is
-    // gated out for those targets.
+    // restoration; restore_path_timestamps is gated out for those targets.
     #[cfg(any(not(target_family = "wasm"), target_os = "emscripten"))]
     {
         use std::time::{Duration as StdDuration, SystemTime};
@@ -293,8 +292,7 @@ fn extract_broken_symlink_with_keep_timestamp() {
         PathBuf::from("nonexistent"),
     );
     // WASM targets other than emscripten do not support path-based timestamp
-    // restoration (filetime crate limitation); restore_path_timestamps is
-    // gated out for those targets.
+    // restoration; restore_path_timestamps is gated out for those targets.
     #[cfg(any(not(target_family = "wasm"), target_os = "emscripten"))]
     {
         use std::time::{Duration as StdDuration, SystemTime};
@@ -366,8 +364,7 @@ fn extract_symlink_with_partial_timestamps() {
     assert!(link_path.is_symlink());
 
     // WASM targets other than emscripten do not support path-based timestamp
-    // restoration (filetime crate limitation); restore_path_timestamps is
-    // gated out for those targets.
+    // restoration; restore_path_timestamps is gated out for those targets.
     #[cfg(any(not(target_family = "wasm"), target_os = "emscripten"))]
     {
         use std::time::{Duration as StdDuration, SystemTime};

@@ -66,7 +66,7 @@ fn create_archive_with_retimed_directory(dir: &str) -> (String, String) {
 
     fs::write(&file_path, "new-a").unwrap();
     let new_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(86400);
-    filetime::set_file_mtime(&subdir, filetime::FileTime::from_system_time(new_mtime)).unwrap();
+    std::fs::set_times(&subdir, std::fs::FileTimes::new().set_modified(new_mtime)).unwrap();
 
     (archive_path, file_path)
 }

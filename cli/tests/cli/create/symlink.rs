@@ -722,8 +722,14 @@ fn broken_symlinks_respect_filters_when_followed() {
     for name in ["ignored", "old", "keep"] {
         pna::fs::symlink(Path::new("missing.txt"), source.join(name)).unwrap();
     }
-    let old = filetime::FileTime::from_unix_time(946684800, 0);
-    filetime::set_symlink_file_times(source.join("old"), old, old).unwrap();
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(946684800);
+    std::fs::set_times_nofollow(
+        source.join("old"),
+        std::fs::FileTimes::new()
+            .set_accessed(old)
+            .set_modified(old),
+    )
+    .unwrap();
 
     let output = "broken_symlink_filters/archive.pna";
     cli::Cli::try_parse_from([
