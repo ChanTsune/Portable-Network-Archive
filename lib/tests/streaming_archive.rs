@@ -148,3 +148,113 @@ fn normal_reader_agrees_with_owned_writer_and_reader() {
         );
     }
 }
+
+#[test]
+fn solid_entries_share_the_normal_reader_and_finish_before_outer_entry() {
+    let options = ReadOptions::with_password(Some("stream interop"));
+    let mut archive = Archive::write_header(Vec::new()).unwrap();
+    let mut settings = WriteOptions::builder();
+    settings
+        .compression(Compression::XZ)
+        .encryption(Encryption::AES)
+        .cipher_mode(CipherMode::GCM)
+        .hash_algorithm(HashAlgorithm::pbkdf2_sha256_with(Some(1000)))
+        .password(Some("stream interop"));
+    archive
+        .write_solid_with(settings.build(), |solid| {
+            let mut entry = FileEntryBuilder::new("inside".into())?;
+            entry.write_all(PAYLOAD)?;
+            solid.add_entry(entry.build()?)?;
+            let mut entry = FileEntryBuilder::new("second".into())?;
+            entry.write_all(b"skipped")?;
+            solid.add_entry(entry.build()?)?;
+            Ok(())
+        })
+        .unwrap();
+    let mut entry = FileEntryBuilder::new("outside".into()).unwrap();
+    entry.write_all(b"outer").unwrap();
+    archive.add_entry(entry.build().unwrap()).unwrap();
+    let bytes = archive.finalize().unwrap();
+
+    let archive = Archive::read_header(bytes.as_slice()).unwrap();
+    let mut entries = archive.into_streaming_entries(StreamLimits::new(11, 4096, 64));
+    let Some(StreamingReadEntry::Solid(solid)) = entries.next_entry().unwrap() else {
+        panic!("expected solid")
+    };
+    assert_eq!(solid.header().compression(), Compression::XZ);
+    let mut solid = solid.entries(&options).unwrap();
+    let inside = solid.next_entry().unwrap().unwrap();
+    assert_eq!(inside.header().path().as_str(), "inside");
+    let mut reader = inside.reader(&options).unwrap();
+    let mut output = Vec::new();
+    reader.read_to_end(&mut output).unwrap();
+    let completed = reader.finish().unwrap();
+    assert_eq!(completed.header().path().as_str(), "inside");
+    assert_eq!(output, PAYLOAD);
+    let second = solid.next_entry().unwrap().unwrap().skip().unwrap();
+    assert_eq!(second.header().path().as_str(), "second");
+    assert!(solid.next_entry().unwrap().is_none());
+    solid.finish().unwrap();
+    let Some(StreamingReadEntry::Normal(outside)) = entries.next_entry().unwrap() else {
+        panic!("expected outside")
+    };
+    let mut reader = outside.reader(&options).unwrap();
+    output.clear();
+    reader.read_to_end(&mut output).unwrap();
+    assert_eq!(output, b"outer");
+    reader.finish().unwrap();
+    assert!(entries.next_entry().unwrap().is_none());
+}
+
+#[test]
+fn normal_body_crosses_parts_from_the_existing_split_writer() {
+    use std::{cell::RefCell, rc::Rc};
+
+    #[derive(Clone)]
+    struct Part(Rc<RefCell<Vec<u8>>>);
+
+    impl Write for Part {
+        fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().write(input)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut parts = Vec::new();
+    let payload: Vec<_> = (0..16384u32).map(|n| (n * 23) as u8).collect();
+    let mut archive = Archive::write_split_header(1024, |_| {
+        let part = Part(Rc::new(RefCell::new(Vec::new())));
+        parts.push(part.clone());
+        Ok(part)
+    })
+    .unwrap();
+    let mut builder = FileEntryBuilder::new("split".into()).unwrap();
+    builder.write_all(&payload).unwrap();
+    archive.add_entry(builder.build().unwrap()).unwrap();
+    archive.finalize().unwrap();
+    let parts = parts
+        .into_iter()
+        .map(|part| std::mem::take(&mut *part.0.borrow_mut()))
+        .collect::<Vec<_>>();
+    assert!(parts.len() > 2);
+
+    let archive = Archive::read_header(parts[0].as_slice()).unwrap();
+    let mut entries = archive
+        .into_streaming_entries_with_parts(StreamLimits::new(37, 4096, 64), |index: u32| {
+            Ok(parts.get(index as usize).map(Vec::as_slice))
+        });
+    let Some(StreamingReadEntry::Normal(entry)) = entries.next_entry().unwrap() else {
+        panic!("expected split normal entry");
+    };
+    let mut reader = entry.reader(ReadOptions::builder().build()).unwrap();
+    let mut actual = Vec::new();
+    reader.read_to_end(&mut actual).unwrap();
+    assert_eq!(actual, payload);
+    let completion = reader.finish().unwrap();
+    assert_eq!(completion.header().path().as_str(), "split");
+    assert!(entries.next_entry().unwrap().is_none());
+    assert!(entries.into_inner().is_empty());
+}

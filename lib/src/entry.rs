@@ -692,6 +692,20 @@ where
     }
 }
 
+pub(crate) fn parse_solid_header(data: &[u8]) -> io::Result<SolidHeader> {
+    let header = SolidHeader::try_from(data)?;
+    if header.major != 0 || header.minor != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "solid entry version {}.{} is not supported",
+                header.major, header.minor
+            ),
+        ));
+    }
+    Ok(header)
+}
+
 impl<T> SolidEntry<T>
 where
     RawChunk<T>: Chunk,
@@ -721,7 +735,7 @@ where
                     ),
                 ));
             } else {
-                SolidHeader::try_from(first_chunk.data())?
+                parse_solid_header(first_chunk.data())?
             }
         } else {
             return Err(io::Error::new(
@@ -729,15 +743,6 @@ where
                 format!("`{}` chunk not found", ChunkType::SHED),
             ));
         };
-        if header.major != 0 || header.minor != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!(
-                    "solid entry version {}.{} is not supported",
-                    header.major, header.minor
-                ),
-            ));
-        }
         let mut extra = vec![];
         let mut data = vec![];
         let mut phsf = None;

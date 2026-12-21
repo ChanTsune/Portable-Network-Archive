@@ -1,5 +1,8 @@
 //! Sequential archive reading over the existing Archive reader.
 
+mod solid;
+pub use solid::*;
+
 use super::{
     Archive, ArchiveHeader,
     read::{next_archive_number, read_part_header, verify_next_archive_number},
@@ -352,9 +355,14 @@ impl<R: Read, P: PartProvider<R>> StreamingEntries<R, P> {
                     session,
                 ))))
             }
-            _ => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "unsupported physical entry",
+            frame @ (_, ChunkType::SHED) => {
+                let session =
+                    SolidEntrySession::new(&mut self.source, &mut self.state, self.limits, frame)?;
+                Ok(Some(StreamingReadEntry::Solid(session)))
+            }
+            (_, ty) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unexpected physical chunk {ty}"),
             )),
         }
     }
@@ -365,6 +373,8 @@ impl<R: Read, P: PartProvider<R>> StreamingEntries<R, P> {
 pub enum StreamingReadEntry<'a, R, P = NoParts> {
     /// A regular logical entry, including directories and links.
     Normal(NormalEntrySession<'a, R, P>),
+    /// A solid block containing one or more logical normal entries.
+    Solid(SolidEntrySession<'a, R, P>),
 }
 
 /// A normal entry whose body has not yet been read.
@@ -540,7 +550,7 @@ struct Payload<'a, S> {
     end: ChunkType,
     phase: PayloadPhase,
     has_data: bool,
-    encoded_size: usize,
+    encoded_size: u64,
     metadata: MetadataChunks,
     phsf: Option<String>,
     extra: Vec<RawChunk>,
@@ -586,7 +596,7 @@ impl<'a, S: Frames> Payload<'a, S> {
                 self.phase = PayloadPhase::Data;
                 self.encoded_size = self
                     .encoded_size
-                    .checked_add(len as usize)
+                    .checked_add(u64::from(len))
                     .ok_or(io::ErrorKind::InvalidData)?;
                 self.has_data = true;
                 continue;
@@ -620,7 +630,7 @@ impl<'a, S: Frames> Payload<'a, S> {
                 self.phase = PayloadPhase::AfterData;
             }
             let chunk = collect_frame(self.source, frame)?;
-            if !self.metadata.read(ty, chunk.data())? {
+            if self.data != ChunkType::FDAT || !self.metadata.read(ty, chunk.data())? {
                 self.extra.push(chunk);
             }
         }
@@ -634,9 +644,15 @@ impl<'a, S: Frames> Payload<'a, S> {
                 "entry did not reach its terminator",
             ));
         }
+        let encoded_size = self.encoded_size.try_into().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "entry size cannot be represented on this platform",
+            )
+        })?;
         Ok(EntryCompletion {
             header,
-            metadata: self.metadata.finish(self.encoded_size),
+            metadata: self.metadata.finish(encoded_size),
             extra: self.extra,
         })
     }
