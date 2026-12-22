@@ -758,7 +758,7 @@ mod tests {
     fn file_with_mtime(name: &str, mtime: SystemTime) -> Option<PathBuf> {
         let file = test_dir(name).join("file.txt");
         fs::write(&file, "content").unwrap();
-        filetime::set_file_mtime(&file, filetime::FileTime::from_system_time(mtime)).unwrap();
+        std::fs::set_times(&file, std::fs::FileTimes::new().set_modified(mtime)).unwrap();
         (fs::metadata(&file).unwrap().modified().unwrap() == mtime).then_some(file)
     }
 

@@ -1449,14 +1449,12 @@ fn restore_timestamps(
 
 /// Restores timestamps on a path without requiring an open file handle.
 ///
-/// Uses `filetime::set_symlink_file_times` which does not follow symlinks,
-/// making it suitable for entries where an open file handle is not available.
-/// On emscripten, where that function always returns an error, `utimensat`
-/// is called directly instead (see `set_symlink_file_times` below).
+/// Uses `fs::set_times_nofollow`, which does not follow symlinks, making it
+/// suitable for entries where an open file handle is not available. Only the
+/// timestamps selected by the strategy are set; the others are left unchanged.
 ///
-/// Note: creation time cannot be set via this API and is silently skipped.
-/// On macOS/Windows, this means non-file entries lose their creation timestamp
-/// — a limitation of the `filetime` crate's path-based interface.
+/// Note: creation time is not restored here and is silently skipped. On
+/// macOS/Windows, this means non-file entries lose their creation timestamp.
 #[cfg(any(not(target_family = "wasm"), target_os = "emscripten"))]
 #[inline]
 fn restore_path_timestamps(
@@ -1470,84 +1468,20 @@ fn restore_path_timestamps(
         atime,
     } = keep_options.timestamp_strategy
     {
-        let atime = atime
-            .resolve(metadata.saturating_accessed_time())
-            .map(filetime::FileTime::from_system_time);
-        let mtime = mtime
-            .resolve(metadata.saturating_modified_time())
-            .map(filetime::FileTime::from_system_time);
-        if atime.is_some() || mtime.is_some() {
-            // set_symlink_file_times always sets both timestamps; when one is absent,
-            // read the current value from the filesystem to avoid clobbering it to epoch.
-            let (fallback_atime, fallback_mtime) = if atime.is_none() || mtime.is_none() {
-                let existing = fs::symlink_metadata(path).ok();
-                (
-                    existing
-                        .as_ref()
-                        .map(filetime::FileTime::from_last_access_time),
-                    existing
-                        .as_ref()
-                        .map(filetime::FileTime::from_last_modification_time),
-                )
-            } else {
-                (None, None)
-            };
-            let atime = atime
-                .or(fallback_atime)
-                .unwrap_or(filetime::FileTime::zero());
-            let mtime = mtime
-                .or(fallback_mtime)
-                .unwrap_or(filetime::FileTime::zero());
-            #[cfg(not(target_os = "emscripten"))]
-            filetime::set_symlink_file_times(path, atime, mtime)?;
-            #[cfg(target_os = "emscripten")]
-            set_symlink_file_times(path, atime, mtime)?;
+        let accessed = atime.resolve(metadata.saturating_accessed_time());
+        let modified = mtime.resolve(metadata.saturating_modified_time());
+        if accessed.is_some() || modified.is_some() {
+            let mut times = fs::FileTimes::new();
+            if let Some(accessed) = accessed {
+                times = times.set_accessed(accessed);
+            }
+            if let Some(modified) = modified {
+                times = times.set_modified(modified);
+            }
+            fs::set_times_nofollow(path, times)?;
         }
     }
     Ok(())
-}
-
-/// Sets timestamps on a path without following symlinks, on emscripten.
-///
-/// `filetime::set_symlink_file_times` unconditionally returns an error on
-/// emscripten ("emscripten does not support utimensat for symlinks"), but
-/// `utimensat` with `AT_SYMLINK_NOFOLLOW` itself is supported there, so it
-/// is called directly with the same arguments `filetime` uses on the other
-/// unix targets.
-#[cfg(target_os = "emscripten")]
-fn set_symlink_file_times(
-    path: &Path,
-    atime: filetime::FileTime,
-    mtime: filetime::FileTime,
-) -> io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
-    let times = [
-        libc::timespec {
-            tv_sec: atime.unix_seconds() as _,
-            tv_nsec: atime.nanoseconds() as _,
-        },
-        libc::timespec {
-            tv_sec: mtime.unix_seconds() as _,
-            tv_nsec: mtime.nanoseconds() as _,
-        },
-    ];
-    // SAFETY: `path` is a NUL-terminated C string that outlives the call and
-    // `times` points to an array of two valid `timespec`s, as `utimensat`
-    // requires for an `AT_FDCWD`-relative path update.
-    let rc = unsafe {
-        libc::utimensat(
-            libc::AT_FDCWD,
-            path.as_ptr(),
-            times.as_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
 
 fn restore_xattrs(path: &Path, attrs: &[pna::ExtendedAttribute], kind: DataKind) -> io::Result<()> {
@@ -1603,7 +1537,7 @@ where
         return Ok(());
     }
     // On WASM targets other than emscripten, path-based timestamp restoration
-    // is not supported (filetime limitation).
+    // is not supported.
     #[cfg(any(not(target_family = "wasm"), target_os = "emscripten"))]
     if item.header().data_kind() != DataKind::FILE {
         restore_path_timestamps(path, item.metadata(), keep_options)?;

@@ -137,8 +137,7 @@ fn extract_keep_timestamp_restores_directory_times() {
     .unwrap();
 
     // WASM targets other than emscripten do not support path-based timestamp
-    // restoration (filetime crate limitation); restore_path_timestamps is
-    // gated out for those targets.
+    // restoration; restore_path_timestamps is gated out for those targets.
     #[cfg(any(not(target_family = "wasm"), target_os = "emscripten"))]
     {
         let atime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_704_067_200);
@@ -291,8 +290,7 @@ fn extract_keep_timestamp_restores_hardlink_times() {
     .unwrap();
 
     // WASM targets other than emscripten do not support path-based timestamp
-    // restoration (filetime crate limitation); restore_path_timestamps is
-    // gated out for those targets.
+    // restoration; restore_path_timestamps is gated out for those targets.
     #[cfg(any(not(target_family = "wasm"), target_os = "emscripten"))]
     {
         let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_704_067_200);

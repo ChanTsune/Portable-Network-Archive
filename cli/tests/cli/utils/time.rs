@@ -31,7 +31,7 @@ pub fn stored_time(time: SystemTime) -> pna::Duration {
 #[cfg(not(target_family = "wasm"))]
 #[track_caller]
 pub fn set_mtime(path: &str, at: SystemTime) {
-    filetime::set_file_mtime(path, filetime::FileTime::from_system_time(at)).unwrap();
+    std::fs::set_times(path, std::fs::FileTimes::new().set_modified(at)).unwrap();
 }
 
 #[track_caller]

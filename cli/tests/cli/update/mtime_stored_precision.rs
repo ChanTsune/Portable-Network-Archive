@@ -26,9 +26,9 @@ fn update_keeps_entry_when_only_subsecond_differs() {
     let file_path = format!("{dir}/file.txt");
     fs::write(&file_path, "content").unwrap();
     let whole_second = SystemTime::UNIX_EPOCH + Duration::from_secs(86400);
-    filetime::set_file_mtime(
+    std::fs::set_times(
         &file_path,
-        filetime::FileTime::from_system_time(whole_second),
+        std::fs::FileTimes::new().set_modified(whole_second),
     )
     .unwrap();
 
@@ -48,7 +48,11 @@ fn update_keeps_entry_when_only_subsecond_differs() {
     .unwrap();
 
     let with_nanos = whole_second + Duration::from_nanos(123_456_700);
-    filetime::set_file_mtime(&file_path, filetime::FileTime::from_system_time(with_nanos)).unwrap();
+    std::fs::set_times(
+        &file_path,
+        std::fs::FileTimes::new().set_modified(with_nanos),
+    )
+    .unwrap();
     skip_unless!(
         "mtime_nanos",
         fs::symlink_metadata(&file_path)
