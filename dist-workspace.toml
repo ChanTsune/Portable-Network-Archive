@@ -35,6 +35,16 @@ install-path = "CARGO_HOME"
 install-updater = false
 # Enable GitHub Artifact Attestations (Sigstore/SLSA provenance)
 github-attestations = true
+github-attestations-phase = "host"
+github-release = "host"
+github-attestations-filters = [
+    "portable-network-archive-*.tar.xz",
+    "portable-network-archive-*.zip",
+    "portable-network-archive-*.tar.xz.sha256",
+    "portable-network-archive-*.zip.sha256",
+    "portable-network-archive-installer.sh",
+    "portable-network-archive-installer.ps1",
+]
 # Build only the required packages, and individually
 precise-builds = true
 # Features to pass to cargo build
