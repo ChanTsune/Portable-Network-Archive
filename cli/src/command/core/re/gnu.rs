@@ -136,8 +136,8 @@ fn apply_transforms(
 ) -> String {
     let mut output = input.into();
     for rule in expressions {
-        if let Some(applied) = rule.apply(&output, is_symlink, is_hardlink) {
-            output = applied.into_owned();
+        if let Some(Cow::Owned(applied)) = rule.apply(&output, is_symlink, is_hardlink) {
+            output = applied;
         }
     }
     output
