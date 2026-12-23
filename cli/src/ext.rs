@@ -13,6 +13,7 @@ pub(crate) type Acls = HashMap<AcePlatform, Vec<Ace>>;
 
 pub(crate) trait NormalEntryExt {
     fn acl(&self) -> io::Result<Acls>;
+    fn check_acl_rewrite(&self) -> io::Result<()>;
     fn fflags(&self) -> Vec<String>;
     /// Returns the macOS metadata (AppleDouble blob) if present.
     fn mac_metadata(&self) -> Option<&[u8]>;
@@ -45,6 +46,21 @@ where
             }
         }
         Ok(acls)
+    }
+
+    fn check_acl_rewrite(&self) -> io::Result<()> {
+        // A parsed entry is written in canonical order. An unsupported ACL can
+        // only be kept by the raw-copy paths, which retain its critical-chunk neighbors.
+        if self.acl_chunk()?.is_some_and(|acl| !acl.is_supported()) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "cannot rewrite '{}': unsupported aCLS format requires raw copying",
+                    self.name()
+                ),
+            ));
+        }
+        Ok(())
     }
 
     #[inline]
