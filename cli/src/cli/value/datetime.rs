@@ -121,11 +121,7 @@ impl Display for DateTime {
                     // not lost when the magnitude is sub-second.
                     let display_nanos = 1_000_000_000 - nanos;
                     let display_secs_abs = seconds.unsigned_abs() - 1;
-                    if display_secs_abs == 0 {
-                        write!(f, "@-0.{display_nanos:09}")
-                    } else {
-                        write!(f, "@-{display_secs_abs}.{display_nanos:09}")
-                    }
+                    write!(f, "@-{display_secs_abs}.{display_nanos:09}")
                 } else {
                     write!(f, "@{seconds}.{nanos:09}")
                 }
