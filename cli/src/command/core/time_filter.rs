@@ -5,16 +5,13 @@ use std::time::SystemTime;
 
 use crate::cli::MissingTimePolicy;
 
-/// Build a range with strict boundaries from a `(newer, older)` pair.
+/// Build a range with strict boundaries from the `(newer, older)`
+/// pair used by `TimeFilter`.
 ///
-/// - `newer = Some(t)` becomes `Bound::Excluded(t)` as the start bound
-/// - `newer = None`    becomes `Bound::Unbounded` as the start bound
-/// - `older = Some(t)` becomes `Bound::Excluded(t)` as the end bound
-/// - `older = None`    becomes `Bound::Unbounded` as the end bound
-///
-/// An inverted pair (newer later than older) is permitted and matches no
-/// present timestamp, preserving the legacy behavior where an inverted
-/// `(newer, older)` pair silently matches no entry.
+/// - `newer = Some(t)` becomes `start = Bound::Excluded(t)`
+/// - `newer = None`    becomes `start = Bound::Unbounded`
+/// - `older = Some(t)` becomes `end = Bound::Excluded(t)`
+/// - `older = None`    becomes `end = Bound::Unbounded`
 pub(crate) fn strict_range(
     newer: Option<SystemTime>,
     older: Option<SystemTime>,
@@ -25,13 +22,8 @@ pub(crate) fn strict_range(
     )
 }
 
-/// Represents a filter based on time, composing a range of timestamps with a
-/// fallback policy for entries missing the compared timestamp.
-///
-/// The range may be any type implementing [`RangeBounds<SystemTime>`], such
-/// as a `(Bound<SystemTime>, Bound<SystemTime>)` pair or a standard range
-/// type. An inverted range matches no present timestamp; the missing
-/// policy still applies to entries without a timestamp.
+/// Represents a filter based on time, composing a range with a fallback policy
+/// for entries missing the compared timestamp.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TimeFilter<R> {
     range: R,
@@ -50,34 +42,26 @@ impl<R: RangeBounds<SystemTime>> TimeFilter<R> {
 
     /// Determines whether a given timestamp passes this filter's constraints.
     fn matches(&self, time: Option<SystemTime>) -> bool {
+        // The missing-time policy only applies when there is an actual bound
+        // to compare against; an unbounded range accepts every entry.
+        if matches!(self.range.start_bound(), Bound::Unbounded)
+            && matches!(self.range.end_bound(), Bound::Unbounded)
+        {
+            return true;
+        }
         let time = match time {
             Some(t) => t,
-            None => {
-                // The missing-time policy only applies when there is an
-                // actual bound to compare against; an unbounded range
-                // accepts every entry.
-                if matches!(self.range.start_bound(), Bound::Unbounded)
-                    && matches!(self.range.end_bound(), Bound::Unbounded)
-                {
-                    return true;
-                }
-                match &self.missing_policy {
-                    MissingTimePolicy::Include => return true,
-                    MissingTimePolicy::Exclude => return false,
-                    MissingTimePolicy::Assume(t) => *t,
-                }
-            }
+            None => match &self.missing_policy {
+                MissingTimePolicy::Include => return true,
+                MissingTimePolicy::Exclude => return false,
+                MissingTimePolicy::Assume(t) => *t,
+            },
         };
         self.range.contains(&time)
     }
 }
 
 /// Represents a set of time filters for creation time (`ctime`) and modification time (`mtime`).
-///
-/// Both filters share the same range type `R`, which defaults to a
-/// `(Bound<SystemTime>, Bound<SystemTime>)` pair so that existing
-/// annotations naming plain `TimeFilters` keep referring to the range type
-/// built from CLI options.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TimeFilters<R = (Bound<SystemTime>, Bound<SystemTime>)> {
     /// A `TimeFilter` for the creation time of a file.
