@@ -52,11 +52,11 @@ fn explicit_output_treats_every_file_as_input() {
     })
     .unwrap();
     assert!(
-        seen.iter().any(|p| p.ends_with("a")),
+        seen.iter().any(|p| p.ends_with('a')),
         "first --file must be read as an input: {seen:?}"
     );
     assert!(
-        seen.iter().any(|p| p.ends_with("b")),
+        seen.iter().any(|p| p.ends_with('b')),
         "second --file must be read as an input: {seen:?}"
     );
 }
