@@ -1,6 +1,6 @@
 use path_slash::PathExt as _;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, btree_map::Entry},
     fs,
     path::{Path, PathBuf},
 };
@@ -106,12 +106,17 @@ fn collect_entries(dir: &Path) -> BTreeMap<PathBuf, EntryKind> {
         } else {
             panic!("unsupported file type at {}", entry.path().display());
         };
-        let prev = entries.insert(rel.clone(), kind);
-        assert!(
-            prev.is_none(),
-            "duplicate entry after normalization: {}",
-            rel.display()
-        );
+        match entries.entry(rel) {
+            Entry::Vacant(entry) => {
+                entry.insert(kind);
+            }
+            Entry::Occupied(entry) => {
+                panic!(
+                    "duplicate entry after normalization: {}",
+                    entry.key().display()
+                );
+            }
+        }
     }
     entries
 }
