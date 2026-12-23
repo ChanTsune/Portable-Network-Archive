@@ -363,11 +363,12 @@ impl<T: Chunk + ?Sized> Chunk for &mut T {
 ///
 /// ```no_run
 /// # use std::{io, fs};
-/// use libpna::{prelude::*, read_as_chunks};
+/// use libpna::{Chunk, io as pna_io};
 ///
 /// # fn main() -> io::Result<()> {
-/// let archive = fs::File::open("foo.pna")?;
-/// for chunk in read_as_chunks(archive)? {
+/// let mut archive = fs::File::open("foo.pna")?;
+/// pna_io::read_signature(&mut archive)?;
+/// for chunk in pna_io::read_chunks(archive, u32::MAX) {
 ///     let chunk = chunk?;
 ///     println!(
 ///         "chunk type: {}, chunk data size: {}",
@@ -378,6 +379,10 @@ impl<T: Chunk + ?Sized> Chunk for &mut T {
 /// # Ok(())
 /// # }
 /// ```
+#[deprecated(
+    since = "TBD",
+    note = "use `io::read_signature` followed by `io::read_chunks` with `u32::MAX` to preserve the previous length limit"
+)]
 #[inline]
 pub fn read_as_chunks<R: Read>(
     mut archive: R,
@@ -403,12 +408,13 @@ pub fn read_as_chunks<R: Read>(
 /// # Examples
 ///
 /// ```rust
-/// # use std::{io, fs};
-/// use libpna::{prelude::*, read_chunks_from_slice};
+/// # use std::io;
+/// use libpna::{Chunk, bytes as pna_bytes};
 ///
 /// # fn main() -> io::Result<()> {
 /// let bytes = include_bytes!("../../resources/test/zstd.pna");
-/// for chunk in read_chunks_from_slice(bytes)? {
+/// let rest = pna_bytes::read_signature(bytes)?;
+/// for chunk in pna_bytes::read_chunks(rest, u32::MAX) {
 ///     let chunk = chunk?;
 ///     println!(
 ///         "chunk type: {}, chunk data size: {}",
@@ -419,6 +425,10 @@ pub fn read_as_chunks<R: Read>(
 /// # Ok(())
 /// # }
 /// ```
+#[deprecated(
+    since = "TBD",
+    note = "use `bytes::read_signature` followed by `bytes::read_chunks` on the remaining slice with `u32::MAX` to preserve the previous length limit"
+)]
 #[inline]
 pub fn read_chunks_from_slice<'a>(
     archive: &'a [u8],
@@ -487,12 +497,14 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn read_as_chunks_validates_the_signature() {
         assert!(read_as_chunks(b"xxxxxxxx".as_slice()).is_err());
         assert!(read_as_chunks(&crate::PNA_SIGNATURE[..7]).is_err());
     }
 
     #[test]
+    #[allow(deprecated)]
     fn read_as_chunks_yields_chunks_after_the_signature() {
         let mut archive = crate::PNA_SIGNATURE.to_vec();
         archive.extend_from_slice(&test_support::valid_chunk_bytes());
@@ -507,12 +519,14 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn read_chunks_from_slice_validates_the_signature() {
         assert!(read_chunks_from_slice(b"xxxxxxxx").is_err());
         assert!(read_chunks_from_slice(&crate::PNA_SIGNATURE[..7]).is_err());
     }
 
     #[test]
+    #[allow(deprecated)]
     fn read_chunks_from_slice_yields_chunks_after_the_signature() {
         let mut archive = crate::PNA_SIGNATURE.to_vec();
         archive.extend_from_slice(&test_support::valid_chunk_bytes());
@@ -527,6 +541,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn read_as_chunks_stops_after_parsing_error() {
         let archive = archive_with_broken_chunk();
         let mut chunks = read_as_chunks(&archive[..]).unwrap();
@@ -536,6 +551,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn read_chunks_from_slice_stops_after_parsing_error() {
         let archive = archive_with_broken_chunk();
         let mut chunks = read_chunks_from_slice(&archive).unwrap();

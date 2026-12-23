@@ -777,8 +777,8 @@ mod tests {
         archive.add_entry(text_entry("after.txt", "after")).unwrap();
         let buf = archive.finalize().unwrap();
 
-        let mut types: Vec<ChunkType> = crate::read_as_chunks(&buf[..])
-            .unwrap()
+        let rest = crate::bytes::read_signature(&buf).unwrap();
+        let mut types: Vec<ChunkType> = crate::bytes::read_chunks(rest, u32::MAX)
             .map(|chunk| chunk.unwrap().ty())
             .collect();
         types.dedup();
@@ -815,8 +815,8 @@ mod tests {
             .unwrap();
         let buf = archive.finalize().unwrap();
 
-        let sdat_lengths = crate::read_as_chunks(&buf[..])
-            .unwrap()
+        let rest = crate::bytes::read_signature(&buf).unwrap();
+        let sdat_lengths = crate::bytes::read_chunks(rest, u32::MAX)
             .map(|chunk| chunk.unwrap())
             .filter(|chunk| chunk.ty() == ChunkType::SDAT)
             .map(|chunk| chunk.length())
@@ -998,7 +998,7 @@ mod tests {
 
     mod gcm_roundtrip {
         use super::*;
-        use crate::chunk::{Chunk, ChunkType, read_as_chunks};
+        use crate::chunk::{Chunk, ChunkType};
         use std::num::NonZeroU32;
         #[cfg(all(target_family = "wasm", target_os = "unknown"))]
         use wasm_bindgen_test::wasm_bindgen_test as test;
@@ -1049,7 +1049,8 @@ mod tests {
         /// encoder originally chunked it.
         fn resplit_datastream(archive: &[u8], boundaries: &[usize]) -> Vec<u8> {
             let mut stream = Vec::new();
-            for chunk in read_as_chunks(archive).unwrap() {
+            let rest = crate::bytes::read_signature(archive).unwrap();
+            for chunk in crate::bytes::read_chunks(rest, u32::MAX) {
                 let chunk = chunk.unwrap();
                 if chunk.ty() == ChunkType::FDAT {
                     stream.extend_from_slice(chunk.data());
@@ -1065,7 +1066,7 @@ mod tests {
 
             let mut out = PNA_SIGNATURE.to_vec();
             let mut emitted = false;
-            for chunk in read_as_chunks(archive).unwrap() {
+            for chunk in crate::bytes::read_chunks(rest, u32::MAX) {
                 let chunk = chunk.unwrap();
                 if chunk.ty() == ChunkType::FDAT {
                     if !emitted {
@@ -1286,7 +1287,7 @@ mod tests {
 
     mod gcm_negative {
         use super::*;
-        use crate::chunk::{Chunk, ChunkType, read_as_chunks};
+        use crate::chunk::{Chunk, ChunkType};
         use crate::error::AeadError;
         #[cfg(all(target_family = "wasm", target_os = "unknown"))]
         use wasm_bindgen_test::wasm_bindgen_test as test;
@@ -1364,7 +1365,8 @@ mod tests {
             let mut out = PNA_SIGNATURE.to_vec();
             let mut f = Some(f);
             let mut seen = 0;
-            for chunk in read_as_chunks(archive).unwrap() {
+            let rest = crate::bytes::read_signature(archive).unwrap();
+            for chunk in crate::bytes::read_chunks(rest, u32::MAX) {
                 let chunk = chunk.unwrap();
                 let mut data = chunk.data().to_vec();
                 if chunk.ty() == chunk_type {
@@ -1382,7 +1384,8 @@ mod tests {
         fn datastream_of(archive: &[u8], entry_index: usize) -> Vec<u8> {
             let mut current: isize = -1;
             let mut stream = Vec::new();
-            for chunk in read_as_chunks(archive).unwrap() {
+            let rest = crate::bytes::read_signature(archive).unwrap();
+            for chunk in crate::bytes::read_chunks(rest, u32::MAX) {
                 let chunk = chunk.unwrap();
                 if chunk.ty() == ChunkType::FHED {
                     current += 1;
@@ -1403,7 +1406,8 @@ mod tests {
             let mut f = Some(f);
             let mut current: isize = -1;
             let mut stream: Option<Vec<u8>> = None;
-            for chunk in read_as_chunks(archive).unwrap() {
+            let rest = crate::bytes::read_signature(archive).unwrap();
+            for chunk in crate::bytes::read_chunks(rest, u32::MAX) {
                 let chunk = chunk.unwrap();
                 let ty = chunk.ty();
                 if ty == ChunkType::FHED {
@@ -1433,7 +1437,8 @@ mod tests {
 
         fn solid_datastream(archive: &[u8]) -> Vec<u8> {
             let mut stream = Vec::new();
-            for chunk in read_as_chunks(archive).unwrap() {
+            let rest = crate::bytes::read_signature(archive).unwrap();
+            for chunk in crate::bytes::read_chunks(rest, u32::MAX) {
                 let chunk = chunk.unwrap();
                 if chunk.ty() == ChunkType::SDAT {
                     stream.extend_from_slice(chunk.data());
@@ -1446,7 +1451,8 @@ mod tests {
             let mut out = PNA_SIGNATURE.to_vec();
             let mut f = Some(f);
             let mut stream: Option<Vec<u8>> = None;
-            for chunk in read_as_chunks(archive).unwrap() {
+            let rest = crate::bytes::read_signature(archive).unwrap();
+            for chunk in crate::bytes::read_chunks(rest, u32::MAX) {
                 let chunk = chunk.unwrap();
                 let ty = chunk.ty();
                 if ty == ChunkType::SDAT {
