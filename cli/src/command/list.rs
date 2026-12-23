@@ -924,8 +924,6 @@ fn detail_list_entries_to(
     let underline = Color::new("\x1B[4m", "\x1B[0m");
     let reset = Color::new("\x1B[8m", "\x1B[0m");
     let tz = TimeZone::system();
-    let mut acl_rows = Vec::new();
-    let mut xattr_rows = Vec::new();
     let mut builder = TableBuilder::new();
     builder.set_empty(String::new());
     if options.header {
@@ -1008,7 +1006,6 @@ fn detail_list_entries_to(
             });
             for a in acl {
                 builder.push_record([String::new(), String::new(), a.to_string()]);
-                acl_rows.push(builder.count_records());
             }
         }
         if options.show_xattr {
@@ -1023,7 +1020,6 @@ fn detail_list_entries_to(
                     },
                     x.value().len().to_string(),
                 ]);
-                xattr_rows.push(builder.count_records());
             }
         }
         if options.show_private {
