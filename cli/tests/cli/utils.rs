@@ -36,7 +36,7 @@ impl<T: rust_embed::Embed> EmbedExt for T {
 
 pub fn item_iter<T: rust_embed::Embed>()
 -> impl Iterator<Item = (Cow<'static, str>, rust_embed::EmbeddedFile)> {
-    T::iter().flat_map(|i| T::get(&i).map(|embedded| (i, embedded)))
+    T::iter().filter_map(|i| T::get(&i).map(|embedded| (i, embedded)))
 }
 
 pub fn extract_all<T: rust_embed::Embed>(into: impl AsRef<Path>) -> io::Result<()> {
