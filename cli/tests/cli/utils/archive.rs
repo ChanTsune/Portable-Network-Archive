@@ -313,7 +313,8 @@ pub fn corrupt_first_chunk(
     let target_data = {
         let mut chunk_start = pna::PNA_SIGNATURE.len();
         let mut target_data = None;
-        for chunk in pna::read_chunks_from_slice(&bytes)? {
+        let rest = pna::bytes::read_signature(&bytes)?;
+        for chunk in pna::bytes::read_chunks(rest, u32::MAX) {
             let chunk = chunk?;
             let data_len = chunk.data().len();
             if chunk.ty() == target && data_len > 0 {

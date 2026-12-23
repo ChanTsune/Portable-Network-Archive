@@ -63,7 +63,7 @@ impl Command for ListCommand {
 
 #[hooq::hooq(anyhow)]
 fn list_archive_chunks(args: ListCommand) -> anyhow::Result<()> {
-    let archive = fs::File::open(args.archive.file)?;
+    let mut archive = fs::File::open(args.archive.file)?;
     let mut builder = TableBuilder::new();
     if args.header {
         builder.push_record(
@@ -75,7 +75,8 @@ fn list_archive_chunks(args: ListCommand) -> anyhow::Result<()> {
     let include: HashSet<pna::ChunkType> = args.ty.iter().map(|ty| ty.0).collect();
     let exclude: HashSet<pna::ChunkType> = args.exclude_ty.iter().map(|ty| ty.0).collect();
     let mut offset = pna::PNA_SIGNATURE.len();
-    for (idx, chunk) in (1..).zip(pna::read_as_chunks(archive)?) {
+    pna::io::read_signature(&mut archive)?;
+    for (idx, chunk) in (1..).zip(pna::io::read_chunks(archive, u32::MAX)) {
         let chunk = chunk?;
         let ty = chunk.ty();
         let accepted = (include.is_empty() || include.contains(&ty)) && !exclude.contains(&ty);

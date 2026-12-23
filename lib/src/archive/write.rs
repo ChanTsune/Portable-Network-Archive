@@ -870,8 +870,8 @@ mod tests {
         let archive = writer.finalize().unwrap();
 
         assert_eq!(count_chunks(&archive, ChunkType::fSIZ), 0);
-        let chunk_types = crate::chunk::read_chunks_from_slice(&archive)
-            .unwrap()
+        let rest = crate::bytes::read_signature(&archive).unwrap();
+        let chunk_types = crate::bytes::read_chunks(rest, u32::MAX)
             .map(|chunk| chunk.unwrap().ty())
             .collect::<Vec<_>>();
         let header_index = chunk_types
@@ -1104,15 +1104,15 @@ mod tests {
     }
 
     fn count_chunks(archive: &[u8], ty: ChunkType) -> usize {
-        crate::chunk::read_chunks_from_slice(archive)
-            .unwrap()
+        let rest = crate::bytes::read_signature(archive).unwrap();
+        crate::bytes::read_chunks(rest, u32::MAX)
             .filter(|c| c.as_ref().unwrap().ty() == ty)
             .count()
     }
 
     fn assert_chunk_sizes_at_most(archive: &[u8], ty: ChunkType, max: usize) {
-        let sizes = crate::chunk::read_chunks_from_slice(archive)
-            .unwrap()
+        let rest = crate::bytes::read_signature(archive).unwrap();
+        let sizes = crate::bytes::read_chunks(rest, u32::MAX)
             .filter_map(|chunk| {
                 let chunk = chunk.unwrap();
                 (chunk.ty() == ty).then(|| chunk.data().len())
