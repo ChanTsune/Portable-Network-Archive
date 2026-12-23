@@ -123,12 +123,10 @@ fn transform_entry<T>(entry: NormalEntry<T>, mode: &Mode) -> NormalEntry<T> {
         )
         .with_owner_user_sid(
             own.user_sid
-                .clone()
                 .map(|s| pna::OwnerUserSid::new(s).expect("rescued sid within owner-facet bound")),
         )
         .with_owner_group_sid(
             own.group_sid
-                .clone()
                 .map(|s| pna::OwnerGroupSid::new(s).expect("rescued sid within owner-facet bound")),
         )
         .with_permission_mode(Some(pna::PermissionMode::from(new_mode)));
