@@ -89,7 +89,9 @@ impl SolidEntryBuilder {
         let writer = get_writer(FlattenWriter::new(), &context)?;
         let (prefix, phsf) = match context.cipher {
             None => (None, None),
-            Some(WriteCipher { context: c, .. }) => (Some(c.prefix_bytes()), Some(c.phsf)),
+            Some(WriteCipher { context: c, .. }) => {
+                (Some(c.payload.into_prefix_bytes()), Some(c.phsf))
+            }
         };
         Ok(Self {
             header,
