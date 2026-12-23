@@ -522,7 +522,10 @@ fn transform_acl(
     modify: Option<&AclEntries>,
     remove: Option<&AclEntries>,
 ) -> Acls {
-    let acl = acls.entry(platform.clone()).or_default();
+    let acl = match acls.get_mut(platform) {
+        Some(acl) => acl,
+        None => acls.entry(platform.clone()).or_default(),
+    };
 
     if let Some(set) = set {
         let ace = set.to_ace();
@@ -574,10 +577,11 @@ fn parse_acl_dump(reader: impl io::BufRead) -> io::Result<HashMap<String, Acls>>
                 Some(file_entry) => file_entry,
                 None => result.entry(file.to_owned()).or_insert_with(Acls::new),
             };
-            file_entry
-                .entry(current_platform.clone())
-                .or_default()
-                .push(ace);
+            match file_entry.get_mut(&current_platform) {
+                Some(aces) => aces,
+                None => file_entry.entry(current_platform.clone()).or_default(),
+            }
+            .push(ace);
         }
     }
     Ok(result)

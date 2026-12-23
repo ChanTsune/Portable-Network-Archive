@@ -33,12 +33,13 @@ where
                 }
                 chunk::faCe => {
                     let ace = AceWithPlatform::try_from(c.data()).map_err(io::Error::other)?;
-                    if let Some(p) = ace.platform {
-                        acls.entry(p)
-                    } else {
-                        acls.entry(platform.clone())
+                    match ace.platform {
+                        Some(p) => acls.entry(p).or_insert_with(Vec::new),
+                        None => match acls.get_mut(&platform) {
+                            Some(aces) => aces,
+                            None => acls.entry(platform.clone()).or_insert_with(Vec::new),
+                        },
                     }
-                    .or_insert_with(Vec::new)
                     .push(ace.ace);
                 }
                 _ => continue,

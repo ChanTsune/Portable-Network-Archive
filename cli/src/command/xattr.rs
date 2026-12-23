@@ -407,7 +407,11 @@ fn parse_dump(reader: impl io::BufRead) -> io::Result<Dump> {
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
                 let attr = ExtendedAttribute::new(name, value)
                     .with_flags(flags.take().unwrap_or_default());
-                result.entry(file.clone()).or_default().push(attr);
+                match result.get_mut(file) {
+                    Some(attrs) => attrs,
+                    None => result.entry(file.clone()).or_default(),
+                }
+                .push(attr);
             }
         }
     }
