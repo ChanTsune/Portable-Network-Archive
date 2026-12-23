@@ -42,7 +42,8 @@ use std::{
     path::{Path, PathBuf},
     time::SystemTime,
 };
-pub(crate) use time_filter::{TimeFilter, TimeFilters, TimeRange};
+pub(crate) use time_filter::TimeFilters;
+use time_filter::{TimeFilter, strict_range};
 
 /// Detected format of an @archive source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,14 +135,8 @@ impl TimeFilterResolver<'_> {
             None => self.older_mtime,
         };
         Ok(TimeFilters {
-            ctime: TimeFilter::new(
-                TimeRange::new_strict(ctime_newer, ctime_older),
-                self.missing_ctime,
-            ),
-            mtime: TimeFilter::new(
-                TimeRange::new_strict(mtime_newer, mtime_older),
-                self.missing_mtime,
-            ),
+            ctime: TimeFilter::new(strict_range(ctime_newer, ctime_older), self.missing_ctime),
+            mtime: TimeFilter::new(strict_range(mtime_newer, mtime_older), self.missing_mtime),
         })
     }
 }
@@ -2200,14 +2195,8 @@ mod tests {
 
     fn empty_time_filters() -> TimeFilters {
         TimeFilters {
-            ctime: TimeFilter::new(
-                TimeRange::new_strict(None, None),
-                MissingTimePolicy::Include,
-            ),
-            mtime: TimeFilter::new(
-                TimeRange::new_strict(None, None),
-                MissingTimePolicy::Include,
-            ),
+            ctime: TimeFilter::new(strict_range(None, None), MissingTimePolicy::Include),
+            mtime: TimeFilter::new(strict_range(None, None), MissingTimePolicy::Include),
         }
     }
 
