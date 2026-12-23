@@ -52,11 +52,11 @@ fn explicit_output_treats_every_file_as_input() {
     })
     .unwrap();
     assert!(
-        seen.iter().any(|p| p.ends_with("a")),
+        seen.iter().any(|p| p.ends_with('a')),
         "first --file must be read as an input: {seen:?}"
     );
     assert!(
-        seen.iter().any(|p| p.ends_with("b")),
+        seen.iter().any(|p| p.ends_with('b')),
         "second --file must be read as an input: {seen:?}"
     );
 }
@@ -90,7 +90,7 @@ fn legacy_first_file_destination_warns_but_works() {
     })
     .unwrap();
     assert!(
-        seen.iter().any(|p| p.ends_with("a")),
+        seen.iter().any(|p| p.ends_with('a')),
         "legacy destination must contain the input: {seen:?}"
     );
     assert_eq!(
