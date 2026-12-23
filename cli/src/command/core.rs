@@ -1082,26 +1082,25 @@ pub(crate) fn build_entry_metadata(
         let uid = options.uid.unwrap_or(meta.uid());
         let gid = options.gid.unwrap_or(meta.gid());
         let uname = match &options.uname {
-            None => User::from_uid(uid.into())
-                .ok()
-                .and_then(|user| user.name().map(String::from))
-                .unwrap_or_default(),
-            Some(uname) => uname.clone(),
+            None => User::from_uid(uid.into()).ok().and_then(|user| {
+                user.name()
+                    .and_then(crate::command::core::permission::owner_name_opt)
+            }),
+            Some(uname) => crate::command::core::permission::owner_name_opt(uname),
         };
         let gname = match &options.gname {
-            None => Group::from_gid(gid.into())
-                .ok()
-                .and_then(|group| group.name().map(String::from))
-                .unwrap_or_default(),
-            Some(gname) => gname.clone(),
+            None => Group::from_gid(gid.into()).ok().and_then(|group| {
+                group
+                    .name()
+                    .and_then(crate::command::core::permission::owner_group_name_opt)
+            }),
+            Some(gname) => crate::command::core::permission::owner_group_name_opt(gname),
         };
         metadata = metadata
             .with_owner_uid(Some(pna::OwnerUid::from(u64::from(uid))))
             .with_owner_gid(Some(pna::OwnerGid::from(u64::from(gid))))
-            .with_owner_user_name(crate::command::core::permission::owner_name_opt(&uname))
-            .with_owner_group_name(crate::command::core::permission::owner_group_name_opt(
-                &gname,
-            ))
+            .with_owner_user_name(uname)
+            .with_owner_group_name(gname)
             .with_permission_mode(Some(pna::PermissionMode::from(mode)));
     }
     #[cfg(windows)]
@@ -1119,14 +1118,14 @@ pub(crate) fn build_entry_metadata(
         let group = sd.group_sid()?;
         let uid = options.uid.map(u64::from);
         let gid = options.gid.map(u64::from);
-        let uname = options.uname.clone().unwrap_or(user.name);
-        let gname = options.gname.clone().unwrap_or(group.name);
+        let uname = options.uname.as_deref().unwrap_or(&user.name);
+        let gname = options.gname.as_deref().unwrap_or(&group.name);
         metadata = metadata
             .with_owner_uid(uid.map(pna::OwnerUid::from))
             .with_owner_gid(gid.map(pna::OwnerGid::from))
-            .with_owner_user_name(crate::command::core::permission::owner_name_opt(&uname))
+            .with_owner_user_name(crate::command::core::permission::owner_name_opt(uname))
             .with_owner_group_name(crate::command::core::permission::owner_group_name_opt(
-                &gname,
+                gname,
             ))
             .with_permission_mode(Some(pna::PermissionMode::from(mode)));
     }
@@ -2076,12 +2075,12 @@ fn transform_normal_entry(
             let new_uid = uid.map(u64::from).or(own.uid);
             let new_gid = gid.map(u64::from).or(own.gid);
             let new_uname = uname
-                .clone()
-                .or_else(|| own.uname.clone())
+                .as_deref()
+                .or(own.uname.as_deref())
                 .unwrap_or_default();
             let new_gname = gname
-                .clone()
-                .or_else(|| own.gname.clone())
+                .as_deref()
+                .or(own.gname.as_deref())
                 .unwrap_or_default();
             metadata = pna::Metadata::new()
                 .with_created(metadata.created())
@@ -2091,15 +2090,15 @@ fn transform_normal_entry(
                 .with_xattrs(metadata.xattrs().to_vec())
                 .with_owner_uid(new_uid.map(pna::OwnerUid::from))
                 .with_owner_gid(new_gid.map(pna::OwnerGid::from))
-                .with_owner_user_name(crate::command::core::permission::owner_name_opt(&new_uname))
+                .with_owner_user_name(crate::command::core::permission::owner_name_opt(new_uname))
                 .with_owner_group_name(crate::command::core::permission::owner_group_name_opt(
-                    &new_gname,
+                    new_gname,
                 ))
                 .with_permission_mode(own.mode.map(pna::PermissionMode::from))
-                .with_owner_user_sid(own.user_sid.clone().map(|s| {
+                .with_owner_user_sid(own.user_sid.map(|s| {
                     pna::OwnerUserSid::new(s).expect("rescued sid within owner-facet bound")
                 }))
-                .with_owner_group_sid(own.group_sid.clone().map(|s| {
+                .with_owner_group_sid(own.group_sid.map(|s| {
                     pna::OwnerGroupSid::new(s).expect("rescued sid within owner-facet bound")
                 }));
         }
