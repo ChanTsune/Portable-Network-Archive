@@ -28,7 +28,7 @@ pub struct EntryReference(String);
 impl EntryReference {
     #[inline]
     fn new_from_utf8(name: &str) -> Self {
-        Self::from_utf8_preserve_root(name).sanitize()
+        Self::sanitize_str(name)
     }
 
     #[inline]
@@ -129,7 +129,12 @@ impl EntryReference {
     /// prefixes, `.` and `..` components.
     #[inline]
     pub fn sanitize(&self) -> Self {
-        let path = Utf8Path::new(&self.0);
+        Self::sanitize_str(&self.0)
+    }
+
+    #[inline]
+    fn sanitize_str(name: &str) -> Self {
+        let path = Utf8Path::new(name);
         let p = path.components().filter_map(|it| match it {
             Utf8Component::Prefix(p) => Some(p.as_str()),
             Utf8Component::RootDir => None,

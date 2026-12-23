@@ -28,7 +28,7 @@ pub struct EntryName(String);
 impl EntryName {
     #[inline]
     fn new_from_utf8(name: &str) -> Self {
-        Self::from_utf8_preserve_root(name).sanitize()
+        Self::sanitize_str(name)
     }
 
     #[inline]
@@ -62,7 +62,7 @@ impl EntryName {
 
     #[inline]
     fn from_path_lossy(p: &Path) -> Self {
-        Self::from_path_lossy_preserve_root(p).sanitize()
+        Self::sanitize_str(&p.to_string_lossy())
     }
 
     /// Creates an [`EntryName`] from `path` without changing its contents.
@@ -143,7 +143,12 @@ impl EntryName {
     /// ```
     #[inline]
     pub fn sanitize(&self) -> Self {
-        let path = normalize_utf8path(Utf8Path::new(&self.0));
+        Self::sanitize_str(&self.0)
+    }
+
+    #[inline]
+    fn sanitize_str(name: &str) -> Self {
+        let path = normalize_utf8path(Utf8Path::new(name));
         Self(join_with_capacity(
             path.components()
                 .filter(|c| matches!(c, Utf8Component::Normal(_))),
