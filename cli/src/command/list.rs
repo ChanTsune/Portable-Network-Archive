@@ -840,13 +840,13 @@ fn bsd_tar_list_entries_to(
                     o.uid
                         .map_or_else(Cow::default, |uid| Cow::Owned(format!("{uid} ")))
                 } else {
-                    Cow::Owned(o.uname.clone().unwrap_or_default())
+                    Cow::Borrowed(o.uname.as_deref().unwrap_or_default())
                 },
                 if options.numeric_owner || o.gname.as_deref().unwrap_or("").is_empty() {
                     o.gid
                         .map_or_else(Cow::default, |gid| Cow::Owned(gid.to_string()))
                 } else {
-                    Cow::Owned(o.gname.clone().unwrap_or_default())
+                    Cow::Borrowed(o.gname.as_deref().unwrap_or_default())
                 },
             )
         };
