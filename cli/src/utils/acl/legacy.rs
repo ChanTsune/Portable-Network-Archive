@@ -1,5 +1,5 @@
 use crate::{
-    chunk::{Ace, AcePlatform, AceWithPlatform, Flag, OwnerType, Permission},
+    chunk::{Ace, AcePlatform, AceWithPlatform, Flag, Identifier, OwnerType, Permission},
     ext::{Acls, NormalEntryExt},
 };
 use pna::{
@@ -340,4 +340,121 @@ fn windows(aces: &[Ace]) -> io::Result<Vec<u8>> {
 
 pub(crate) fn refused(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+/// Projects a model to the editable legacy text only when its information fits.
+pub(crate) fn view(acl: &AclChunk) -> io::Result<Option<(AcePlatform, Vec<Ace>)>> {
+    match acl.format_id() {
+        POSIX1E => {
+            let acl = PosixAcl::decode(acl.payload())?;
+            let mut entries = Vec::new();
+            for (list, flags) in [(acl.access, Flag::empty()), (acl.default, Flag::DEFAULT)] {
+                for ace in list {
+                    if !ace.name.is_empty() {
+                        return Ok(None);
+                    }
+                    let owner_type = match ace.tag {
+                        PosixTag::UserObj => OwnerType::Owner,
+                        PosixTag::GroupObj => OwnerType::OwnerGroup,
+                        PosixTag::Other => OwnerType::Other,
+                        PosixTag::Mask => OwnerType::Mask,
+                        PosixTag::User | PosixTag::Group => return Ok(None),
+                    };
+                    let mut permission = Permission::empty();
+                    permission.set(Permission::READ, ace.permissions & 4 != 0);
+                    permission.set(Permission::WRITE, ace.permissions & 2 != 0);
+                    permission.set(Permission::EXECUTE, ace.permissions & 1 != 0);
+                    entries.push(Ace {
+                        flags,
+                        owner_type,
+                        allow: true,
+                        permission,
+                    });
+                }
+            }
+            if entries.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some((AcePlatform::General, entries)))
+        }
+        NFS4 if acl.is_supported() => {
+            use pna::acl::decode_nfs_acl;
+            let mut entries = Vec::new();
+            for ace in decode_nfs_acl(acl.payload())? {
+                if ace.kind > 1 || ace.flags & !0xCF != 0 {
+                    return Ok(None);
+                }
+                let raw = (ace.flags & 15) as u8 | ((ace.flags & 128) >> 3) as u8;
+                let mut flags = Flag::empty();
+                for (f, bit) in INHERITANCE {
+                    flags.set(f, raw & bit != 0);
+                }
+                let owner_type = match ace.principal {
+                    NfsPrincipal::Special(s) => match (s.as_str(), ace.flags & 0x40) {
+                        ("OWNER@", 0) => OwnerType::Owner,
+                        ("GROUP@", 0) => OwnerType::OwnerGroup,
+                        ("EVERYONE@", 0) => OwnerType::Everyone,
+                        _ => return Ok(None),
+                    },
+                    NfsPrincipal::Principal { id: None, name }
+                        if name.parse::<u32>().is_err() && !name.contains([':', '\n', '\r']) =>
+                    {
+                        let id = Identifier(name);
+                        if ace.flags & 0x40 != 0 {
+                            OwnerType::Group(id)
+                        } else {
+                            OwnerType::User(id)
+                        }
+                    }
+                    _ => return Ok(None),
+                };
+                let mut permission = Permission::empty();
+                for (p, wire) in NFS_RIGHTS {
+                    permission.set(p, ace.access_mask & wire != 0);
+                }
+                if access_mask(permission, &NFS_RIGHTS)? != ace.access_mask {
+                    return Ok(None);
+                }
+                entries.push(Ace {
+                    flags,
+                    owner_type,
+                    allow: ace.kind == 0,
+                    permission,
+                });
+            }
+            if entries.is_empty() {
+                return Ok(None);
+            }
+            let Ok(data) = nfs(&entries) else {
+                return Ok(None);
+            };
+            if data == acl.payload() {
+                // The restore grammar uses the FreeBSD model discriminator for this representation.
+                let named = entries.iter().any(|ace| {
+                    ace.owner_type == OwnerType::Everyone
+                        || !ace.allow
+                        || !ace.flags.is_empty()
+                        || !(ace.permission & (Permission::all() - Permission::EXECUTE)).is_empty()
+                });
+                if named {
+                    return Ok(Some((AcePlatform::FreeBSD, entries)));
+                }
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn matches_platform(acl: &AclChunk, platform: &AcePlatform) -> bool {
+    match acl.format_id() {
+        POSIX1E => matches!(
+            platform,
+            AcePlatform::General | AcePlatform::Linux | AcePlatform::FreeBSD
+        ),
+        NFS4 | pna::acl::NFS41 => matches!(platform, AcePlatform::FreeBSD),
+        DARWIN => matches!(platform, AcePlatform::MacOs),
+        WINDOWS_NT => matches!(platform, AcePlatform::Windows),
+        _ => false,
+    }
 }

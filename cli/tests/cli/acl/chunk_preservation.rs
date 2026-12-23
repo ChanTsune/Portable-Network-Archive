@@ -1,6 +1,7 @@
 use crate::utils::setup;
 use assert_cmd::cargo::cargo_bin_cmd;
 use pna::{Archive, ChunkType, FileEntryBuilder, RawChunk};
+use predicates::prelude::*;
 use std::fs;
 
 fn archive_with_acl(name: &str, ty: ChunkType, bytes: &[u8]) -> Vec<u8> {
@@ -39,4 +40,29 @@ fn opaque_acl_is_copied_only_by_raw_paths() {
         ));
     assert_eq!(fs::read(input).unwrap(), data);
     assert_eq!(fs::read(output).unwrap(), b"previous output");
+}
+
+/// Precondition: An archive contains a public ACL chunk with an opaque format.
+/// Action: List private chunks and list ACLs separately.
+/// Expectation: The public ACL is shown only by the ACL view.
+#[test]
+fn public_acl_is_not_listed_as_private() {
+    setup();
+    let input = "list_public_acl.pna";
+    fs::write(
+        input,
+        archive_with_acl("file", ChunkType::aCLS, &[0x80, 3, 1, 2]),
+    )
+    .unwrap();
+
+    cargo_bin_cmd!("pna")
+        .args(["list", "-f", input, "-l", "--unstable", "--private"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("aCLS").not());
+    cargo_bin_cmd!("pna")
+        .args(["list", "-f", input, "-l", "--unstable", "-e"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("aCLS: 80030102"));
 }
