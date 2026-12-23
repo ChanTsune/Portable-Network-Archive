@@ -47,7 +47,7 @@ fn expand_bsdtar_windows_globs_inner(paths: Vec<String>) -> anyhow::Result<Vec<S
 
 #[cfg(any(windows, test))]
 fn contains_windows_glob_meta(path: &str) -> bool {
-    path.contains(['*', '?'])
+    memchr::memchr2(b'*', b'?', path.as_bytes()).is_some()
 }
 
 #[cfg(any(windows, test))]

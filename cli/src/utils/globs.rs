@@ -341,7 +341,7 @@ fn archive_pathmatch(mut p: &str, mut s: &str, mut flags: PathMatch) -> bool {
     }
 
     /* Certain patterns anchor implicitly. */
-    if p.starts_with(['*', '/']) {
+    if p.starts_with('*') || p.starts_with('/') {
         p = p.trim_start_matches('/');
         s = s.trim_start_matches('/');
         return pm(p, s, flags);
