@@ -68,13 +68,6 @@ impl Display for AcePlatform {
     }
 }
 
-impl AcePlatform {
-    #[inline]
-    pub(crate) fn to_bytes(&self) -> Vec<u8> {
-        self.to_string().into_bytes()
-    }
-}
-
 impl FromStr for AcePlatform {
     type Err = core::convert::Infallible;
 
@@ -168,13 +161,6 @@ pub(crate) struct Ace {
     pub(crate) owner_type: OwnerType,
     pub(crate) allow: bool,
     pub(crate) permission: Permission,
-}
-
-impl Ace {
-    #[inline]
-    pub(crate) fn to_bytes(&self) -> Vec<u8> {
-        self.to_string().into_bytes()
-    }
 }
 
 impl Display for Ace {

@@ -7,11 +7,6 @@ const WINDOWS_ACL_ENTRY: &str = concat!(
     ":g:everyone:allow:r|w|x|delete|append|delete_child|readattr|writeattr|",
     "readextattr|writeextattr|readsecurity|writesecurity|chown|sync|read_data|write_data"
 );
-const WINDOWS_ROUNDTRIP_ACL_ENTRY: &str = concat!(
-    ":g:Everyone:allow:r|w|x|delete|append|delete_child|readattr|writeattr|",
-    "readextattr|writeextattr|readsecurity|writesecurity|chown|sync|read_data|write_data"
-);
-
 struct RestoreAclCase {
     archive: &'static str,
     entry: &'static str,
@@ -40,18 +35,6 @@ fn expected_acl_dump(case: &RestoreAclCase) -> String {
     format!(
         "# file: {}\n# owner: \n# group: \n# platform: {}\n{}\n\n",
         case.entry, case.platform, case.acl_entry
-    )
-}
-
-fn expected_current_platform_acl_dump(case: &RestoreAclCase, platform: &str) -> String {
-    let acl_entry = if platform == "windows" {
-        WINDOWS_ROUNDTRIP_ACL_ENTRY
-    } else {
-        case.acl_entry
-    };
-    format!(
-        "# file: {}\n# owner: \n# group: \n# platform: {}\n{}\n\n",
-        case.entry, platform, acl_entry
     )
 }
 
@@ -129,96 +112,78 @@ fn assert_current_platform_acl_roundtrip(case: &RestoreAclCase, out_dir: &Path) 
         .assert()
         .success();
 
-    let output = cargo_bin_cmd!("pna")
-        .args([
-            "--quiet",
-            "experimental",
-            "acl",
-            "get",
-            "-f",
-            roundtrip_archive.to_str().unwrap(),
-            case.entry,
-        ])
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    let output = String::from_utf8(output).unwrap();
-    if case.platform.is_empty() {
-        assert_generic_current_platform_acl_dump(&output, case.entry, current_platform);
-    } else {
-        assert_eq!(
-            output,
-            expected_current_platform_acl_dump(case, current_platform)
-        );
-    }
-}
-
-fn assert_generic_current_platform_acl_dump(output: &str, entry: &str, platform: &str) {
-    assert!(
-        output.ends_with("\n\n"),
-        "round-tripped ACL dump should end with a blank line:\n{output}"
-    );
-    let lines = output.trim_end_matches('\n').lines().collect::<Vec<_>>();
-    assert!(
-        lines.len() >= 4,
-        "round-tripped ACL dump should include file, owner, group, and platform headers:\n{output}"
-    );
-    assert_eq!(lines[0], format!("# file: {entry}"));
-    assert_eq!(lines[1], "# owner: ");
-    assert_eq!(lines[2], "# group: ");
-    assert_eq!(lines[3], format!("# platform: {platform}"));
-    let acl_lines = &lines[4..];
-    match platform {
-        "linux" | "freebsd" => assert_eq!(
-            acl_lines,
-            &[":u::allow:r|w|x", ":g::allow:r|w", ":o::allow:r"]
-        ),
+    let mut archive =
+        pna::Archive::read_header(fs::File::open(roundtrip_archive).unwrap()).unwrap();
+    let mut entries = archive.entries().skip_solid();
+    let entry = entries.next().unwrap().unwrap();
+    assert!(entries.next().is_none());
+    assert_eq!(entry.name().as_str(), case.entry);
+    let acl = entry.acl_chunk().unwrap().unwrap();
+    let payload = acl.payload();
+    match current_platform {
+        "linux" | "freebsd" => {
+            assert_eq!(acl.format_id(), pna::acl::POSIX1E);
+            assert_eq!(payload, &[0, 0, 0, 3, 0, 7, 2, 6, 5, 4, 0, 0, 0, 0]);
+        }
         "macos" => {
-            assert_eq!(acl_lines.len(), 3);
-            assert_ace_line(
-                acl_lines[0],
-                ":u:",
-                ":allow:r|w|x|delete|append|readattr|writeattr|readextattr|writeextattr|readsecurity|writesecurity",
-            );
-            assert_ace_line(
-                acl_lines[1],
-                ":g:",
-                ":allow:r|w|delete|append|readattr|writeattr|readextattr|writeextattr|readsecurity|writesecurity",
-            );
+            assert_eq!(acl.format_id(), pna::acl::DARWIN);
+            let (entries, tail) = payload[8..].as_chunks::<28>();
+            assert!(tail.is_empty());
             assert_eq!(
-                acl_lines[2],
-                ":g:everyone:allow:r|readattr|readextattr|readsecurity"
+                &payload[..8],
+                if case.platform.is_empty() {
+                    &[0, 0, 0, 3, 0, 0, 0, 0]
+                } else {
+                    &[0, 0, 0, 1, 0, 0, 0, 0]
+                }
+            );
+            let permissions = entries
+                .iter()
+                .map(|ace| {
+                    (
+                        u32::from_be_bytes(ace[16..20].try_into().unwrap()),
+                        u32::from_be_bytes(ace[20..24].try_into().unwrap()),
+                    )
+                })
+                .collect::<Vec<_>>();
+            if case.platform.is_empty() {
+                assert_eq!(permissions, [(1, 0x1fbe), (1, 0x1fb6), (1, 0x0a82)]);
+            } else {
+                assert_eq!(permissions, [(1, 0x3e)]);
+            }
+            assert_eq!(
+                &entries.last().unwrap()[..16],
+                &[
+                    0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef, 0, 0,
+                    0, 12,
+                ]
             );
         }
         "windows" => {
-            assert_eq!(acl_lines.len(), 3);
-            assert_ace_line(
-                acl_lines[0],
-                ":",
-                ":allow:r|w|x|delete|append|readattr|writeattr|readextattr|writeextattr|readsecurity|writesecurity|sync|read_data|write_data",
-            );
-            assert_ace_line(
-                acl_lines[1],
-                ":",
-                ":allow:r|w|delete|append|readattr|writeattr|readextattr|writeextattr|readsecurity|writesecurity|sync|read_data|write_data",
-            );
-            assert_ace_line(
-                acl_lines[2],
-                ":u:Guest:",
-                ":allow:r|w|readattr|readextattr|readsecurity|sync|read_data",
-            );
+            assert_eq!(acl.format_id(), pna::acl::WINDOWS_NT);
+            assert_eq!(&payload[4..16], &[0; 12]);
+            let offset = u32::from_le_bytes(payload[16..20].try_into().unwrap()) as usize;
+            let dacl = &payload[offset..];
+            let mut ace = &dacl[8..];
+            let mut masks = Vec::new();
+            let mut sids = Vec::new();
+            for _ in 0..u16::from_le_bytes(dacl[4..6].try_into().unwrap()) {
+                assert_eq!(ace[0], 0);
+                let size = u16::from_le_bytes(ace[2..4].try_into().unwrap()) as usize;
+                masks.push(u32::from_le_bytes(ace[4..8].try_into().unwrap()));
+                sids.push(&ace[8..size]);
+                ace = &ace[size..];
+            }
+            if case.platform.is_empty() {
+                assert_eq!(masks, [0x1701bf, 0x17019f, 0x120089]);
+                assert!(sids.last().unwrap().ends_with(&501u32.to_le_bytes()));
+            } else {
+                assert_eq!(masks, [0x1f01ff]);
+                assert_eq!(sids, [&[1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0][..]]);
+            }
         }
-        _ => unreachable!("unsupported current platform {platform}"),
+        _ => unreachable!("unsupported current platform {current_platform}"),
     }
-}
-
-fn assert_ace_line(line: &str, owner_prefix: &str, permission_suffix: &str) {
-    assert!(
-        line.starts_with(owner_prefix) && line.ends_with(permission_suffix),
-        "unexpected ACE line: {line}"
-    );
 }
 
 fn assert_restore_acl(case: RestoreAclCase, _nfs4_error: &str) {

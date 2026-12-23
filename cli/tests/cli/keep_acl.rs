@@ -1,4 +1,12 @@
-#![cfg(feature = "acl")]
+#![cfg(all(
+    feature = "acl",
+    any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "macos",
+        windows
+    )
+))]
 use crate::utils::{EmbedExt, TestResources, archive, setup};
 use clap::Parser;
 use portable_network_archive::cli;
@@ -22,9 +30,21 @@ fn archive_keep_acl() {
     .unwrap()
     .execute()
     .unwrap();
+    use pna::Chunk;
     let mut entry_paths = std::collections::HashSet::new();
     archive::for_each_entry("keep_acl/keep_acl.pna", |entry| {
-        entry_paths.insert(entry.header().path().to_string());
+        let name = entry.header().path();
+        entry_paths.insert(name.to_string());
+        if name.as_str().ends_with("raw/text.txt") {
+            assert_eq!(
+                entry
+                    .extra_chunks()
+                    .iter()
+                    .map(|c| c.ty())
+                    .collect::<Vec<_>>(),
+                [pna::ChunkType::aCLS],
+            );
+        }
     })
     .unwrap();
     assert!(entry_paths.iter().any(|p| p.ends_with("raw/text.txt")));
