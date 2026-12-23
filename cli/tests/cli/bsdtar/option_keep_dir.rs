@@ -7,7 +7,10 @@ use std::{fs, path::Path};
 fn sorted_entry_names(path: &Path) -> Vec<String> {
     let mut names = archive::get_archive_entry_names(path)
         .into_iter()
-        .map(|name| name.trim_end_matches('/').to_owned())
+        .map(|mut name| {
+            name.truncate(name.trim_end_matches('/').len());
+            name
+        })
         .collect::<Vec<_>>();
     names.sort();
     names
