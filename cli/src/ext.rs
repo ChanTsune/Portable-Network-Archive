@@ -38,7 +38,7 @@ where
                     } else {
                         acls.entry(platform.clone())
                     }
-                    .or_insert_with(Vec::new)
+                    .or_default()
                     .push(ace.ace);
                 }
                 _ => continue,

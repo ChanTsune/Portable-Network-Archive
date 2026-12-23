@@ -97,24 +97,22 @@ impl<'s> BsdGlobMatcher<'s> {
         self.patterns.is_empty()
     }
 
-    fn pattern_matches_path(&self, idx: usize, path: &str) -> bool {
-        if self.no_recursive {
-            self.patterns[idx].match_inclusion_exact(path)
-        } else {
-            self.patterns[idx].match_inclusion(path)
-        }
-    }
-
     /// Returns true if any pattern matches the given path. Patterns without
     /// glob meta also match directory prefixes (e.g., pattern "dir" matches
     /// "dir/file"), unless `no_recursive` mode is enabled.
     #[inline]
     pub(crate) fn matches(&mut self, path: impl AsRef<str>) -> bool {
         let path = path.as_ref();
+        let no_recursive = self.no_recursive;
         let mut matched_any = false;
-        for idx in 0..self.patterns.len() {
-            if self.pattern_matches_path(idx, path) {
-                self.matched[idx] = true;
+        for (pattern, matched) in self.patterns.iter().zip(&mut self.matched) {
+            let hit = if no_recursive {
+                pattern.match_inclusion_exact(path)
+            } else {
+                pattern.match_inclusion(path)
+            };
+            if hit {
+                *matched = true;
                 matched_any = true;
             }
         }
@@ -124,15 +122,29 @@ impl<'s> BsdGlobMatcher<'s> {
     #[inline]
     pub(crate) fn matches_any_pattern(&self, path: impl AsRef<str>) -> bool {
         let path = path.as_ref();
-        (0..self.patterns.len()).any(|idx| self.pattern_matches_path(idx, path))
+        self.patterns.iter().any(|pattern| {
+            if self.no_recursive {
+                pattern.match_inclusion_exact(path)
+            } else {
+                pattern.match_inclusion(path)
+            }
+        })
     }
 
     #[inline]
     pub(crate) fn mark_satisfied(&mut self, path: impl AsRef<str>) {
         let path = path.as_ref();
-        for idx in 0..self.patterns.len() {
-            if !self.matched[idx] && self.pattern_matches_path(idx, path) {
-                self.matched[idx] = true;
+        let no_recursive = self.no_recursive;
+        for (pattern, matched) in self.patterns.iter().zip(&mut self.matched) {
+            if !*matched {
+                let hit = if no_recursive {
+                    pattern.match_inclusion_exact(path)
+                } else {
+                    pattern.match_inclusion(path)
+                };
+                if hit {
+                    *matched = true;
+                }
             }
         }
     }

@@ -160,10 +160,7 @@ pub(crate) mod copyfile {
         let clean = scopeguard::guard(&temp_file, |path| {
             let _ = fs::remove_file(path);
         });
-        {
-            let mut file = fs::File::create(&temp_file)?;
-            file.write_all(apple_double_data)?;
-        }
+        fs::write(&temp_file, apple_double_data)?;
 
         // Unpack AppleDouble format to target
         copyfile(
