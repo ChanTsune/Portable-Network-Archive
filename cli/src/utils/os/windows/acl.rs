@@ -256,10 +256,9 @@ impl chunk::Ace {
     }
 }
 
-#[allow(clippy::from_over_into)]
-impl Into<chunk::Ace> for ACLEntry {
-    fn into(self) -> chunk::Ace {
-        let allow = match self.ace_type {
+impl From<ACLEntry> for chunk::Ace {
+    fn from(entry: ACLEntry) -> Self {
+        let allow = match entry.ace_type {
             AceType::AccessAllow => true,
             AceType::AccessDeny => false,
             t => panic!("Unsupported ace type {:?}", t),
@@ -268,13 +267,13 @@ impl Into<chunk::Ace> for ACLEntry {
             flags: {
                 let mut flags = chunk::Flag::empty();
                 for (f, g) in FLAGS_MAPPING_TABLE {
-                    if self.flags & (g.0 as u8) != 0 {
+                    if entry.flags & (g.0 as u8) != 0 {
                         flags.insert(f);
                     }
                 }
                 flags
             },
-            owner_type: match self.sid.ty {
+            owner_type: match entry.sid.ty {
                 SidType::User
                 | SidType::Alias
                 | SidType::Domain
@@ -283,16 +282,16 @@ impl Into<chunk::Ace> for ACLEntry {
                 | SidType::Computer
                 | SidType::Label
                 | SidType::LogonSession
-                | SidType::Unknown(_) => OwnerType::User(Identifier(self.sid.name)),
+                | SidType::Unknown(_) => OwnerType::User(Identifier(entry.sid.name)),
                 SidType::Group | SidType::WellKnownGroup => {
-                    OwnerType::Group(Identifier(self.sid.name))
+                    OwnerType::Group(Identifier(entry.sid.name))
                 }
             },
             allow,
             permission: {
                 let mut permission = chunk::Permission::empty();
                 for (p, rights) in PERMISSION_MAPPING_TABLE {
-                    if self.mask & rights.0 != 0 {
+                    if entry.mask & rights.0 != 0 {
                         permission.insert(p);
                     }
                 }

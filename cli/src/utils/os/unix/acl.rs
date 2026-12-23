@@ -288,104 +288,103 @@ pub fn get_facl<P: AsRef<Path>>(path: P, follow_links: bool) -> io::Result<Acl> 
     })
 }
 
-#[allow(clippy::from_over_into)]
-impl Into<Ace> for exacl::AclEntry {
-    fn into(self) -> Ace {
+impl From<exacl::AclEntry> for Ace {
+    fn from(entry: exacl::AclEntry) -> Self {
         let mut flags = Flag::empty();
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        if self.flags.contains(exacl::Flag::DEFAULT) {
+        if entry.flags.contains(exacl::Flag::DEFAULT) {
             flags.insert(Flag::DEFAULT);
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        if self.flags.contains(exacl::Flag::FILE_INHERIT) {
+        if entry.flags.contains(exacl::Flag::FILE_INHERIT) {
             flags.insert(Flag::FILE_INHERIT);
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        if self.flags.contains(exacl::Flag::DIRECTORY_INHERIT) {
+        if entry.flags.contains(exacl::Flag::DIRECTORY_INHERIT) {
             flags.insert(Flag::DIRECTORY_INHERIT);
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        if self.flags.contains(exacl::Flag::ONLY_INHERIT) {
+        if entry.flags.contains(exacl::Flag::ONLY_INHERIT) {
             flags.insert(Flag::ONLY_INHERIT);
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        if self.flags.contains(exacl::Flag::LIMIT_INHERIT) {
+        if entry.flags.contains(exacl::Flag::LIMIT_INHERIT) {
             flags.insert(Flag::LIMIT_INHERIT);
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        if self.flags.contains(exacl::Flag::INHERITED) {
+        if entry.flags.contains(exacl::Flag::INHERITED) {
             flags.insert(Flag::INHERITED);
         }
         let mut permission = Permission::empty();
-        if self.perms.contains(exacl::Perm::READ) {
+        if entry.perms.contains(exacl::Perm::READ) {
             permission.insert(Permission::READ);
         }
-        if self.perms.contains(exacl::Perm::WRITE) {
+        if entry.perms.contains(exacl::Perm::WRITE) {
             permission.insert(Permission::WRITE);
         }
-        if self.perms.contains(exacl::Perm::EXECUTE) {
+        if entry.perms.contains(exacl::Perm::EXECUTE) {
             permission.insert(Permission::EXECUTE);
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        if self.perms.contains(exacl::Perm::DELETE) {
+        if entry.perms.contains(exacl::Perm::DELETE) {
             permission.insert(Permission::DELETE);
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        if self.perms.contains(exacl::Perm::APPEND) {
+        if entry.perms.contains(exacl::Perm::APPEND) {
             permission.insert(Permission::APPEND);
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        if self.perms.contains(exacl::Perm::DELETE_CHILD) {
+        if entry.perms.contains(exacl::Perm::DELETE_CHILD) {
             permission.insert(Permission::DELETE_CHILD);
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        if self.perms.contains(exacl::Perm::READATTR) {
+        if entry.perms.contains(exacl::Perm::READATTR) {
             permission.insert(Permission::READATTR);
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        if self.perms.contains(exacl::Perm::WRITEATTR) {
+        if entry.perms.contains(exacl::Perm::WRITEATTR) {
             permission.insert(Permission::WRITEATTR);
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        if self.perms.contains(exacl::Perm::READEXTATTR) {
+        if entry.perms.contains(exacl::Perm::READEXTATTR) {
             permission.insert(Permission::READEXTATTR);
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        if self.perms.contains(exacl::Perm::WRITEEXTATTR) {
+        if entry.perms.contains(exacl::Perm::WRITEEXTATTR) {
             permission.insert(Permission::WRITEEXTATTR);
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        if self.perms.contains(exacl::Perm::READSECURITY) {
+        if entry.perms.contains(exacl::Perm::READSECURITY) {
             permission.insert(Permission::READSECURITY);
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        if self.perms.contains(exacl::Perm::WRITESECURITY) {
+        if entry.perms.contains(exacl::Perm::WRITESECURITY) {
             permission.insert(Permission::WRITESECURITY);
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        if self.perms.contains(exacl::Perm::CHOWN) {
+        if entry.perms.contains(exacl::Perm::CHOWN) {
             permission.insert(Permission::CHOWN);
         }
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-        if self.perms.contains(exacl::Perm::SYNC) {
+        if entry.perms.contains(exacl::Perm::SYNC) {
             permission.insert(Permission::SYNC);
         }
         #[cfg(target_os = "freebsd")]
-        if self.perms.contains(exacl::Perm::READ_DATA) {
+        if entry.perms.contains(exacl::Perm::READ_DATA) {
             permission.insert(Permission::READ_DATA);
         }
         #[cfg(target_os = "freebsd")]
-        if self.perms.contains(exacl::Perm::WRITE_DATA) {
+        if entry.perms.contains(exacl::Perm::WRITE_DATA) {
             permission.insert(Permission::WRITE_DATA);
         }
 
         Ace {
             flags,
-            owner_type: match self.kind {
-                exacl::AclEntryKind::User if self.name.is_empty() => OwnerType::Owner,
-                exacl::AclEntryKind::User => OwnerType::User(Identifier(self.name)),
-                exacl::AclEntryKind::Group if self.name.is_empty() => OwnerType::OwnerGroup,
-                exacl::AclEntryKind::Group => OwnerType::Group(Identifier(self.name)),
+            owner_type: match entry.kind {
+                exacl::AclEntryKind::User if entry.name.is_empty() => OwnerType::Owner,
+                exacl::AclEntryKind::User => OwnerType::User(Identifier(entry.name)),
+                exacl::AclEntryKind::Group if entry.name.is_empty() => OwnerType::OwnerGroup,
+                exacl::AclEntryKind::Group => OwnerType::Group(Identifier(entry.name)),
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                 exacl::AclEntryKind::Mask => OwnerType::Mask,
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -394,16 +393,15 @@ impl Into<Ace> for exacl::AclEntry {
                 exacl::AclEntryKind::Everyone => OwnerType::Everyone,
                 exacl::AclEntryKind::Unknown => panic!("Unknown acl owner"),
             },
-            allow: self.allow,
+            allow: entry.allow,
             permission,
         }
     }
 }
 
-#[allow(clippy::from_over_into)]
-impl Into<exacl::AclEntry> for Ace {
-    fn into(self) -> exacl::AclEntry {
-        let slf = self;
+impl From<Ace> for exacl::AclEntry {
+    fn from(ace: Ace) -> Self {
+        let slf = ace;
         let (kind, name) = match slf.owner_type {
             OwnerType::Owner => (exacl::AclEntryKind::User, String::new()),
             OwnerType::User(u) => (exacl::AclEntryKind::User, u.0),
