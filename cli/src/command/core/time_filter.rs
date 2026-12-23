@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use crate::cli::MissingTimePolicy;
 
 mod range {
-    use std::ops::{Bound, RangeBounds};
+    use std::ops::Bound;
     use std::time::SystemTime;
 
     /// Time range with boundary inclusivity expressed via `Bound`.
@@ -52,7 +52,17 @@ mod range {
         }
 
         pub(crate) fn contains(&self, time: SystemTime) -> bool {
-            (self.start, self.end).contains(&time)
+            let start_ok = match self.start {
+                Bound::Unbounded => true,
+                Bound::Included(s) => time >= s,
+                Bound::Excluded(s) => time > s,
+            };
+            let end_ok = match self.end {
+                Bound::Unbounded => true,
+                Bound::Included(e) => time <= e,
+                Bound::Excluded(e) => time < e,
+            };
+            start_ok && end_ok
         }
 
         #[cfg(test)]
