@@ -447,18 +447,20 @@ impl HardlinkResolver {
     ) -> io::Result<Option<PathBuf>> {
         let (id, nlinks) = get_file_id_and_nlinks(path, follow_symlink)?;
         if 1 < nlinks {
-            if let Some(info) = self.seen.get_mut(&id) {
-                info.archived_count += 1;
-                return Ok(Some(info.first_path.clone()));
+            match self.seen.entry(id) {
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    let info = entry.get_mut();
+                    info.archived_count += 1;
+                    return Ok(Some(info.first_path.clone()));
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(HardlinkInfo {
+                        first_path: path.to_path_buf(),
+                        expected_nlinks: nlinks,
+                        archived_count: 1,
+                    });
+                }
             }
-            self.seen.insert(
-                id,
-                HardlinkInfo {
-                    first_path: path.to_path_buf(),
-                    expected_nlinks: nlinks,
-                    archived_count: 1,
-                },
-            );
         }
         Ok(None)
     }
