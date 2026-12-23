@@ -173,10 +173,9 @@ impl<R: Read> MtreeNormalizer<R> {
 impl<R: Read> Read for MtreeNormalizer<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
-            let remaining = &self.output[self.pos..];
-            if !remaining.is_empty() {
-                let n = remaining.len().min(buf.len());
-                buf[..n].copy_from_slice(&remaining[..n]);
+            if self.pos < self.output.len() {
+                let mut remaining = &self.output[self.pos..];
+                let n = remaining.read(buf)?;
                 self.pos += n;
                 return Ok(n);
             }
