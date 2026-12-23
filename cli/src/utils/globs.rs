@@ -274,15 +274,11 @@ fn pm_list(mut class: &str, c: char, _flags: PathMatch) -> bool {
     // 	(void)flags; /* UNUSED */
     //
     /* If this is a negated class, return success for nomatch. */
-    if let Some(cls) = class.strip_prefix('!') {
+    if let Some(cls) = class.strip_prefix(['!', '^']) {
         r#match = false;
         nomatch = true;
         class = cls;
-    } else if let Some(cls) = class.strip_prefix('^') {
-        r#match = false;
-        nomatch = true;
-        class = cls;
-    };
+    }
     let mut chars = class.chars();
 
     let mut range_start = None;
@@ -345,7 +341,7 @@ fn archive_pathmatch(mut p: &str, mut s: &str, mut flags: PathMatch) -> bool {
     }
 
     /* Certain patterns anchor implicitly. */
-    if p.starts_with('*') || p.starts_with('/') {
+    if p.starts_with(['*', '/']) {
         p = p.trim_start_matches('/');
         s = s.trim_start_matches('/');
         return pm(p, s, flags);
