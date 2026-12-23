@@ -701,8 +701,7 @@ pub(crate) fn run_list_archive<'a>(
                 ReadEntry::Solid(solid) if args.solid => {
                     for entry in solid.entries(&read_options)? {
                         let entry = entry?;
-                        let entry_path = entry.name().to_string();
-                        if !globs.matches_any_pattern(&entry_path) {
+                        if !globs.matches_any_pattern(entry.name()) {
                             continue;
                         }
                         let row = TableRow::from_entry(
@@ -713,7 +712,7 @@ pub(crate) fn run_list_archive<'a>(
                         )?;
                         let time_ok = args.time_filters.matches(row.created, row.modified);
                         if time_ok && !filter_ref.excluded(row.entry_type.name()) {
-                            globs.mark_satisfied(&entry_path);
+                            globs.mark_satisfied(entry.name());
                             entries.push(row);
                         }
                         if globs.all_matched() {
@@ -727,14 +726,13 @@ pub(crate) fn run_list_archive<'a>(
                     );
                 }
                 ReadEntry::Normal(item) => {
-                    let entry_path = item.name().to_string();
-                    if !globs.matches_any_pattern(&entry_path) {
+                    if !globs.matches_any_pattern(item.name()) {
                         return Ok(ProcessAction::Continue);
                     }
                     let row = TableRow::from_entry(&item, &read_options, None, collect_opts)?;
                     let time_ok = args.time_filters.matches(row.created, row.modified);
                     if time_ok && !filter_ref.excluded(row.entry_type.name()) {
-                        globs.mark_satisfied(&entry_path);
+                        globs.mark_satisfied(item.name());
                         entries.push(row);
                     }
                     if globs.all_matched() {
