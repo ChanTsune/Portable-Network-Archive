@@ -1930,7 +1930,7 @@ pub(crate) fn read_archive_source(
 ) -> io::Result<Vec<io::Result<Option<NormalEntry>>>> {
     fn process_source<R: io::BufRead>(
         mut reader: R,
-        source_name: &str,
+        source_name: &dyn fmt::Display,
         create_options: &CreateOptions,
         filter: &PathFilter<'_>,
         time_filters: &TimeFilters,
@@ -1969,7 +1969,7 @@ pub(crate) fn read_archive_source(
             let reader = io::BufReader::with_capacity(64 * 1024, file);
             process_source(
                 reader,
-                &path.display().to_string(),
+                &path.display(),
                 create_options,
                 filter,
                 time_filters,
@@ -1981,7 +1981,7 @@ pub(crate) fn read_archive_source(
             let reader = io::BufReader::new(io::stdin().lock());
             process_source(
                 reader,
-                "<stdin>",
+                &"<stdin>",
                 create_options,
                 filter,
                 time_filters,
