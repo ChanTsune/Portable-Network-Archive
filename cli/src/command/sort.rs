@@ -6,7 +6,7 @@ use crate::{
     command::{
         Command, ask_password,
         core::{
-            SplitArchiveReader, StagedArchive, Umask, collect_split_archives,
+            ArchiveEntrySource, SplitArchiveReader, StagedArchive, Umask, collect_split_archives,
             resolve_rewrite_output,
         },
     },

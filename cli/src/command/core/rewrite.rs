@@ -1,9 +1,10 @@
 use super::{
-    RewriteDestination, SplitArchiveReader, StagedArchive, TransformStrategyKeepSolid,
-    TransformStrategyUnSolid, Umask, collect_split_archives,
+    RewriteDestination, SplitArchiveReader, StagedArchive, TransformContext,
+    TransformStrategyKeepSolid, TransformStrategyUnSolid, Umask, collect_split_archives,
+    transform_entries,
 };
 use crate::{cli::SolidEntriesTransformStrategy, utils::GlobPatterns};
-use pna::{KdfCostLimits, NormalEntry};
+use pna::{Archive, KdfCostLimits, NormalEntry};
 use std::{borrow::Cow, io, path::Path};
 
 /// The per-entry step of a command that rewrites an archive.
@@ -36,24 +37,27 @@ pub(crate) fn execute_archive_transform(
 ) -> anyhow::Result<()> {
     let mut source = SplitArchiveReader::new(collect_split_archives(archive)?)?;
     let mut staged = StagedArchive::new(destination.path, umask, destination.overwrite)?;
+    let context = TransformContext::new(password, limits);
+    let mut output = Archive::write_header(staged.as_file_mut())?;
     match strategy {
-        SolidEntriesTransformStrategy::UnSolid => source.transform_entries(
-            staged.as_file_mut(),
-            password,
-            limits,
+        SolidEntriesTransformStrategy::UnSolid => transform_entries(
+            &mut source,
+            &mut output,
+            &context,
             #[hooq::skip_all]
             |entry| transform.transform(entry?),
             TransformStrategyUnSolid,
         ),
-        SolidEntriesTransformStrategy::KeepSolid => source.transform_entries(
-            staged.as_file_mut(),
-            password,
-            limits,
+        SolidEntriesTransformStrategy::KeepSolid => transform_entries(
+            &mut source,
+            &mut output,
+            &context,
             #[hooq::skip_all]
             |entry| transform.transform(entry?),
             TransformStrategyKeepSolid,
         ),
     }?;
+    output.finalize()?;
     drop(source);
     if let Some(patterns) = transform.patterns() {
         patterns.ensure_all_matched()?;

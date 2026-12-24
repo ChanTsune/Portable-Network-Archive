@@ -7,8 +7,8 @@ use crate::{
     command::{
         Command, ask_password,
         core::{
-            PathFilter, ProcessAction, SplitArchiveReader, TimeFilterResolver, TimeFilters,
-            collect_split_archives, read_paths, run_read_entries_readers,
+            ArchiveEntrySource, PathFilter, ProcessAction, SplitArchiveReader, TimeFilterResolver,
+            TimeFilters, collect_split_archives, read_paths, run_read_entries_readers,
             run_read_entries_readers_stoppable,
         },
     },
