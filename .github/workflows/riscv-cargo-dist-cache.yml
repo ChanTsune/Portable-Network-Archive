@@ -15,8 +15,30 @@ jobs:
     runs-on: ubuntu-24.04-riscv
     timeout-minutes: 180
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: dist-version
+        name: Read cargo-dist version
+        shell: bash
+        run: |
+          version="$(awk '
+            /^\[dist\][[:space:]]*$/ { in_dist = 1; next }
+            /^\[/ { in_dist = 0 }
+            in_dist && /^[[:space:]]*cargo-dist-version[[:space:]]*=/ {
+              sub(/^[^=]*=[[:space:]]*"/, "")
+              sub(/".*$/, "")
+              print
+              exit
+            }
+          ' dist-workspace.toml)"
+          if [ -z "$version" ]; then
+            echo "cargo-dist-version not found in [dist]" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Install cargo-dist from crates.io
         uses: baptiste0928/cargo-install@8195d4f734a149db85385bb4102b42efcd373759 # v3.5.0
         with:
           crate: cargo-dist
-          version: 0.34.0
+          version: ${{ steps.dist-version.outputs.version }}
