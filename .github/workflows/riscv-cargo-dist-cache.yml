@@ -1,0 +1,22 @@
+name: RISC-V cargo-dist cache
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Refresh before cargo-install's seven-day cache expires.
+    - cron: '0 12 * * 1,4'
+
+permissions:
+  contents: read
+
+jobs:
+  warm-cache:
+    name: Warm cargo-dist install cache
+    runs-on: ubuntu-24.04-riscv
+    timeout-minutes: 180
+    steps:
+      - name: Install cargo-dist from crates.io
+        uses: baptiste0928/cargo-install@8195d4f734a149db85385bb4102b42efcd373759 # v3.5.0
+        with:
+          crate: cargo-dist
+          version: 0.34.0
