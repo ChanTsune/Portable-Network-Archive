@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 use std::{fs, io};
 
-use pna::{KdfCostLimits, NormalEntry, ReadEntry, ReadOptions};
+use pna::{Archive, KdfCostLimits, NormalEntry, ReadEntry, ReadOptions};
 
-use super::TransformStrategy;
+use super::{TransformContext, TransformStrategy};
 
 pub(crate) struct SplitArchiveReader {
     #[cfg(feature = "memmap")]
@@ -28,14 +28,13 @@ impl SplitArchiveReader {
         }
     }
 
-    #[cfg(not(feature = "memmap"))]
     pub(crate) fn transform_entries<'s, W, F, S>(
         &'s mut self,
         writer: W,
         password: Option<&[u8]>,
         limits: KdfCostLimits,
-        processor: F,
-        strategy: S,
+        mut processor: F,
+        _strategy: S,
     ) -> anyhow::Result<()>
     where
         W: io::Write,
@@ -44,40 +43,14 @@ impl SplitArchiveReader {
         ) -> io::Result<Option<NormalEntry<Cow<'s, [u8]>>>>,
         S: TransformStrategy,
     {
-        super::run_transform_entries_readers(
-            writer,
-            self.files.drain(..),
-            || password,
-            limits,
-            processor,
-            strategy,
-        )
-    }
-
-    #[cfg(feature = "memmap")]
-    pub(crate) fn transform_entries<'s, W, F, S>(
-        &'s mut self,
-        writer: W,
-        password: Option<&[u8]>,
-        limits: KdfCostLimits,
-        processor: F,
-        strategy: S,
-    ) -> anyhow::Result<()>
-    where
-        W: io::Write,
-        F: FnMut(
-            io::Result<NormalEntry<Cow<'s, [u8]>>>,
-        ) -> io::Result<Option<NormalEntry<Cow<'s, [u8]>>>>,
-        S: TransformStrategy,
-    {
-        super::run_transform_entries_bytes(
-            writer,
-            self.mmaps.iter().map(|m| m.as_ref()),
-            || password,
-            limits,
-            processor,
-            strategy,
-        )
+        let context = TransformContext::new(password, limits);
+        let mut archive = Archive::write_header(writer)?;
+        self.for_each_read_entry(
+            |entry| S::transform(&mut archive, &context, entry, &mut processor),
+            false,
+        )?;
+        archive.finalize()?;
+        Ok(())
     }
 
     #[cfg(not(feature = "memmap"))]
