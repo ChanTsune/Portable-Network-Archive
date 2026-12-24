@@ -1,7 +1,7 @@
 //! UTF-8 string with a byte-length upper bound enforced at construction.
 
 use crate::util::bounded::LengthExceeded;
-use std::{borrow::Borrow, fmt, ops::Deref};
+use std::{borrow::Borrow, fmt, ops::Deref, str::FromStr};
 
 /// An owned UTF-8 string with at most `MAX` bytes.
 ///
@@ -90,6 +90,15 @@ impl<const MAX: usize> TryFrom<&str> for BoundedString<MAX> {
     #[inline]
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         Self::new(value)
+    }
+}
+
+impl<const MAX: usize> FromStr for BoundedString<MAX> {
+    type Err = LengthExceeded;
+
+    #[inline]
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::new(s)
     }
 }
 
@@ -205,7 +214,9 @@ mod tests {
     fn try_from_string_and_str() {
         let from_string: BoundedString<5> = String::from("hello").try_into().unwrap();
         let from_str: BoundedString<5> = "hello".try_into().unwrap();
+        let parsed: BoundedString<5> = "hello".parse().unwrap();
         assert_eq!(from_string, from_str);
+        assert_eq!(from_string, parsed);
     }
 
     #[test]

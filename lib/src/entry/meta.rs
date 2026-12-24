@@ -5,7 +5,7 @@ use crate::{Duration, UnknownValueError};
 use crate::{RawChunk, entry::ExtendedAttribute};
 use std::io::{self, Read};
 use std::ops::Deref;
-use std::str;
+use std::str::{self, FromStr};
 
 /// Metadata information about an entry.
 ///
@@ -475,6 +475,13 @@ impl From<OwnerUserName> for String {
         value.0.into()
     }
 }
+impl FromStr for OwnerUserName {
+    type Err = LengthExceeded;
+    #[inline]
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::new(s)
+    }
+}
 
 /// Owner group name (`fGNm`).
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, Default)]
@@ -539,6 +546,13 @@ impl From<OwnerGroupName> for String {
     #[inline]
     fn from(value: OwnerGroupName) -> Self {
         value.0.into()
+    }
+}
+impl FromStr for OwnerGroupName {
+    type Err = LengthExceeded;
+    #[inline]
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::new(s)
     }
 }
 
@@ -607,6 +621,13 @@ impl From<OwnerUserSid> for String {
         value.0.into()
     }
 }
+impl FromStr for OwnerUserSid {
+    type Err = LengthExceeded;
+    #[inline]
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::new(s)
+    }
+}
 
 /// Owner group SID (`fGSi`).
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, Default)]
@@ -671,6 +692,13 @@ impl From<OwnerGroupSid> for String {
     #[inline]
     fn from(value: OwnerGroupSid) -> Self {
         value.0.into()
+    }
+}
+impl FromStr for OwnerGroupSid {
+    type Err = LengthExceeded;
+    #[inline]
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::new(s)
     }
 }
 
@@ -876,6 +904,20 @@ mod tests {
                 .kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn owner_string_newtypes_parse_from_str() {
+        let user_name: OwnerUserName = "alice".parse().unwrap();
+        assert_eq!(user_name.as_str(), "alice");
+        let group_name: OwnerGroupName = "staff".parse().unwrap();
+        assert_eq!(group_name.as_str(), "staff");
+        let user_sid: OwnerUserSid = "S-1-5-21-1-2-3-1001".parse().unwrap();
+        assert_eq!(user_sid.as_str(), "S-1-5-21-1-2-3-1001");
+        let group_sid: OwnerGroupSid = "S-1-5-32-544".parse().unwrap();
+        assert_eq!(group_sid.as_str(), "S-1-5-32-544");
+        let over = "a".repeat(256).parse::<OwnerUserName>().unwrap_err();
+        assert_eq!((over.max(), over.actual()), (255, 256));
     }
 
     #[test]
