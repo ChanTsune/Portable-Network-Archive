@@ -1650,35 +1650,6 @@ where
     )
 }
 
-#[cfg(feature = "memmap")]
-fn run_transform_entries_bytes<'d, 'p, W, Provider, F, Transform>(
-    writer: W,
-    archives: impl IntoIterator<Item = &'d [u8]>,
-    mut password_provider: Provider,
-    limits: KdfCostLimits,
-    mut processor: F,
-    _strategy: Transform,
-) -> anyhow::Result<()>
-where
-    W: Write,
-    Provider: FnMut() -> Option<&'p [u8]>,
-    F: FnMut(
-        io::Result<NormalEntry<Cow<'d, [u8]>>>,
-    ) -> io::Result<Option<NormalEntry<Cow<'d, [u8]>>>>,
-    Transform: TransformStrategy,
-{
-    let password = password_provider();
-    let context = TransformContext::new(password, limits);
-    let mut out_archive = Archive::write_header(writer)?;
-    run_read_entries_bytes(
-        archives,
-        |entry| Transform::transform(&mut out_archive, &context, entry, &mut processor),
-        false,
-    )?;
-    out_archive.finalize()?;
-    Ok(())
-}
-
 pub(crate) fn run_read_entries_readers<F>(
     archive_provider: impl IntoIterator<Item = impl Read>,
     mut processor: F,
@@ -1715,43 +1686,6 @@ where
         },
         allow_concatenated_archives,
     )
-}
-
-// Kept available in memmap builds for non-file sources introduced by the stdio stack.
-#[cfg_attr(feature = "memmap", allow(dead_code))]
-fn run_transform_entries_readers<'d, 'p, W, Provider, F, Transform>(
-    writer: W,
-    archives: impl IntoIterator<Item = impl Read>,
-    mut password_provider: Provider,
-    limits: KdfCostLimits,
-    mut processor: F,
-    _strategy: Transform,
-) -> anyhow::Result<()>
-where
-    W: Write,
-    Provider: FnMut() -> Option<&'p [u8]>,
-    F: FnMut(
-        io::Result<NormalEntry<Cow<'d, [u8]>>>,
-    ) -> io::Result<Option<NormalEntry<Cow<'d, [u8]>>>>,
-    Transform: TransformStrategy,
-{
-    let password = password_provider();
-    let context = TransformContext::new(password, limits);
-    let mut out_archive = Archive::write_header(writer)?;
-    run_read_entries_readers(
-        archives,
-        |entry| {
-            Transform::transform(
-                &mut out_archive,
-                &context,
-                entry.map(ReadEntry::<Cow<'d, [u8]>>::from),
-                &mut processor,
-            )
-        },
-        false,
-    )?;
-    out_archive.finalize()?;
-    Ok(())
 }
 
 pub(crate) fn write_split_archive(
