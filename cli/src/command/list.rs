@@ -577,27 +577,13 @@ fn list_archive(ctx: &crate::cli::GlobalContext, args: ListCommand) -> anyhow::R
     source.for_each_read_entry(
         #[hooq::skip_all]
         |entry| {
-        match entry? {
-            ReadEntry::Solid(solid) if options.solid => {
-                for entry in solid.entries(&read_options)? {
-                    entries.push(TableRow::from_entry(
-                        &entry?,
-                        &read_options,
-                        Some(solid.header()),
-                        collect_opts,
-                    )?)
-                }
-            }
-            ReadEntry::Solid(_) => {
-                log::warn!(
-                    "This archive contain solid mode entry. if you need to show it use --solid option."
-                );
-            }
-            ReadEntry::Normal(item) => {
-                entries.push(TableRow::from_entry(&item, &read_options, None, collect_opts)?)
-            }
-        }
-            Ok(())
+            collect_list_entry(
+                &mut entries,
+                entry?,
+                &read_options,
+                options.solid,
+                collect_opts,
+            )
         },
         false,
     )?;
@@ -668,6 +654,39 @@ pub(crate) struct ListOptions {
     pub(crate) line_ending: LineEnding,
 }
 
+fn collect_list_entry<T>(
+    entries: &mut Vec<TableRow>,
+    entry: ReadEntry<T>,
+    read_options: &ReadOptions,
+    expand_solid: bool,
+    collect: CollectOptions,
+) -> io::Result<()>
+where
+    T: AsRef<[u8]> + Clone,
+{
+    match entry {
+        ReadEntry::Solid(solid) if expand_solid => {
+            for entry in solid.entries(read_options)? {
+                entries.push(TableRow::from_entry(
+                    &entry?,
+                    read_options,
+                    Some(solid.header()),
+                    collect,
+                )?);
+            }
+        }
+        ReadEntry::Solid(_) => {
+            log::warn!(
+                "This archive contain solid mode entry. if you need to show it use --solid option."
+            );
+        }
+        ReadEntry::Normal(entry) => {
+            entries.push(TableRow::from_entry(&entry, read_options, None, collect)?);
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_list_archive<'a>(
     archive_provider: impl IntoIterator<Item = impl Read>,
@@ -687,30 +706,13 @@ pub(crate) fn run_list_archive<'a>(
         run_read_entries_readers(
             archive_provider,
             |entry| {
-                match entry? {
-                    ReadEntry::Solid(solid) if args.solid => {
-                        for entry in solid.entries(&read_options)? {
-                            entries.push(TableRow::from_entry(
-                                &entry?,
-                                &read_options,
-                                Some(solid.header()),
-                                collect_opts,
-                            )?)
-                        }
-                    }
-                    ReadEntry::Solid(_) => {
-                        log::warn!(
-                            "This archive contain solid mode entry. if you need to show it use --solid option."
-                        );
-                    }
-                    ReadEntry::Normal(item) => entries.push(TableRow::from_entry(
-                        &item,
-                        &read_options,
-                        None,
-                        collect_opts,
-                    )?),
-                }
-                Ok(())
+                collect_list_entry(
+                    &mut entries,
+                    entry?,
+                    &read_options,
+                    args.solid,
+                    collect_opts,
+                )
             },
             allow_concatenated_archives,
         )?;
