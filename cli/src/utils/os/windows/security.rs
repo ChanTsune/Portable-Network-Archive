@@ -19,8 +19,8 @@ use windows::Win32::Security::{
     PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_BACKUP_NAME,
     SE_PRIVILEGE_ENABLED, SE_RESTORE_NAME, SE_SECURITY_NAME, SE_TAKE_OWNERSHIP_NAME, SID_NAME_USE,
     SidTypeAlias, SidTypeComputer, SidTypeDeletedAccount, SidTypeDomain, SidTypeGroup,
-    SidTypeInvalid, SidTypeLabel, SidTypeLogonSession, SidTypeUser, SidTypeWellKnownGroup,
-    TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    SidTypeInvalid, SidTypeLabel, SidTypeLogonSession, SidTypeUnknown, SidTypeUser,
+    SidTypeWellKnownGroup, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{PCWSTR, PWSTR};
@@ -127,6 +127,7 @@ impl From<SID_NAME_USE> for SidType {
             SidTypeWellKnownGroup => Self::WellKnownGroup,
             SidTypeDeletedAccount => Self::DeletedAccount,
             SidTypeInvalid => Self::Invalid,
+            SidTypeUnknown => Self::Unknown(value),
             SidTypeComputer => Self::Computer,
             SidTypeLabel => Self::Label,
             SidTypeLogonSession => Self::LogonSession,

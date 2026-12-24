@@ -17,9 +17,9 @@ pub(crate) fn read_to_nul<R: io::BufRead>(reader: R) -> io::Result<Vec<String>> 
         .delimit_by_str("\0")
         .map(|r| {
             r.map(|mut s| {
-                if s.ends_with('\0') {
-                    s.pop();
-                }
+                if let Some(stripped) = s.strip_suffix('\0') {
+                    s.truncate(stripped.len());
+                };
                 s
             })
         })

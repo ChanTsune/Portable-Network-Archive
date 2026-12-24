@@ -99,7 +99,6 @@ pub(crate) mod copyfile {
     };
     use std::{
         fs, io,
-        io::prelude::*,
         path::Path,
         sync::atomic::{AtomicU64, Ordering},
     };

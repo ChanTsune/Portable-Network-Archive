@@ -481,13 +481,11 @@ impl HardlinkResolver {
         if nlinks <= 1 {
             return Ok(None);
         }
-        if let Some((_, info)) = self
-            .seen
-            .iter_mut()
-            .find(|(seen_descriptor, _)| descriptor.is_same_object(seen_descriptor))
-        {
-            info.archived_count += 1;
-            return Ok(Some(info.first_path.clone()));
+        for (seen_descriptor, info) in &mut self.seen {
+            if descriptor.is_same_object(seen_descriptor) {
+                info.archived_count += 1;
+                return Ok(Some(info.first_path.clone()));
+            }
         }
         self.seen.push((
             descriptor,
