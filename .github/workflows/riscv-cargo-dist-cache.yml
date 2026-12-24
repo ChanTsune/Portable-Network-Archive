@@ -22,7 +22,7 @@ jobs:
         name: Read cargo-dist version
         shell: bash
         run: |
-          python3 -c "import tomllib; from pathlib import Path; print('version=' + tomllib.loads(Path('dist-workspace.toml').read_text(encoding='utf-8'))['dist']['cargo-dist-version'])" >> "$GITHUB_OUTPUT"
+          python3 -c "import tomllib; print('version=' + tomllib.load(open('dist-workspace.toml', 'rb'))['dist']['cargo-dist-version'])" >> "$GITHUB_OUTPUT"
       - name: Install cargo-dist from crates.io
         uses: baptiste0928/cargo-install@8195d4f734a149db85385bb4102b42efcd373759 # v3.5.0
         with:
