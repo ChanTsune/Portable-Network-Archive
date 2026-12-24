@@ -7,10 +7,10 @@ use crate::{
     command::{
         Command, ask_password,
         core::{
-            AclStrategy, CollectOptions, CollectedEntry, CreateOptions, FflagsStrategy,
-            KeepOptions, MacMetadataStrategy, PathFilter, PathTransformers, PathnameEditor,
-            PermissionStrategyResolver, SplitArchiveReader, StagedArchive, TimeFilterResolver,
-            TimestampStrategyResolver, TransformContext, TransformStrategy,
+            AclStrategy, ArchiveEntrySource, CollectOptions, CollectedEntry, CreateOptions,
+            FflagsStrategy, KeepOptions, MacMetadataStrategy, PathFilter, PathTransformers,
+            PathnameEditor, PermissionStrategyResolver, SplitArchiveReader, StagedArchive,
+            TimeFilterResolver, TimestampStrategyResolver, TransformContext, TransformStrategy,
             TransformStrategyKeepSolid, TransformStrategyUnSolid, Umask, XattrStrategy,
             cmp_at_stored_precision, collect_items_from_paths, collect_split_archives,
             create_entry, entry_option,

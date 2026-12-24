@@ -15,7 +15,7 @@ mod staged_archive;
 pub(crate) mod time_filter;
 pub(crate) mod timestamp;
 
-pub(crate) use self::archive_source::SplitArchiveReader;
+pub(crate) use self::archive_source::{ArchiveEntrySource, SplitArchiveReader};
 pub(crate) use self::path::PathnameEditor;
 pub(crate) use self::permission::{ModeStrategy, OwnerOptions, OwnerStrategy, Umask};
 pub(crate) use self::safe_writer::SafeWriter;
@@ -1310,6 +1310,26 @@ pub(crate) trait TransformStrategy {
         NormalEntry<T>: Entry;
 }
 
+pub(crate) fn transform_entries<'s, W, F, S>(
+    source: &'s mut impl ArchiveEntrySource,
+    archive: &mut Archive<W>,
+    context: &TransformContext<'_>,
+    mut processor: F,
+    _strategy: S,
+) -> io::Result<()>
+where
+    W: Write,
+    F: FnMut(
+        io::Result<NormalEntry<Cow<'s, [u8]>>>,
+    ) -> io::Result<Option<NormalEntry<Cow<'s, [u8]>>>>,
+    S: TransformStrategy,
+{
+    source.for_each_read_entry(
+        |entry| S::transform(archive, context, entry, &mut processor),
+        false,
+    )
+}
+
 pub(crate) struct TransformStrategyUnSolid;
 
 impl TransformStrategy for TransformStrategyUnSolid {
@@ -2175,6 +2195,39 @@ mod tests {
         let io_err = err.downcast_ref::<io::Error>().unwrap();
         assert_eq!(io_err.kind(), io::ErrorKind::Unsupported);
         assert_eq!(io_err.to_string(), "chroot not supported on this platform");
+    }
+
+    #[test]
+    fn transform_entries_from_reader_to_writer() {
+        let kept = FileEntryBuilder::new("keep.txt".into())
+            .unwrap()
+            .build()
+            .unwrap();
+        let removed = FileEntryBuilder::new("remove.txt".into())
+            .unwrap()
+            .build()
+            .unwrap();
+        let mut input = Archive::write_header(Vec::new()).unwrap();
+        input.add_entry(kept.clone()).unwrap();
+        input.add_entry(removed).unwrap();
+        let input = input.finalize().unwrap();
+        let mut source = input.as_slice();
+        let mut output = Archive::write_header(Vec::new()).unwrap();
+        transform_entries(
+            &mut source,
+            &mut output,
+            &TransformContext::new(None, KdfCostLimits::unbounded()),
+            |entry| {
+                let entry = entry?;
+                Ok((entry.name().as_str() == "keep.txt").then_some(entry))
+            },
+            TransformStrategyUnSolid,
+        )
+        .unwrap();
+        let mut expected = Archive::write_header(Vec::new()).unwrap();
+        expected.add_entry(kept).unwrap();
+        assert_eq!(output.finalize().unwrap(), expected.finalize().unwrap());
+        assert!(source.is_empty());
     }
 
     #[test]

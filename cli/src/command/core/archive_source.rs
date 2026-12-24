@@ -1,9 +1,29 @@
 use std::borrow::Cow;
 use std::{fs, io};
 
-use pna::{Archive, KdfCostLimits, NormalEntry, ReadEntry, ReadOptions};
+use pna::{NormalEntry, ReadEntry, ReadOptions};
 
-use super::{TransformContext, TransformStrategy};
+pub(crate) trait ArchiveEntrySource {
+    fn for_each_read_entry<'s>(
+        &'s mut self,
+        processor: impl FnMut(io::Result<ReadEntry<Cow<'s, [u8]>>>) -> io::Result<()>,
+        allow_concatenated_archives: bool,
+    ) -> io::Result<()>;
+}
+
+impl<R: io::Read> ArchiveEntrySource for R {
+    fn for_each_read_entry<'s>(
+        &'s mut self,
+        mut processor: impl FnMut(io::Result<ReadEntry<Cow<'s, [u8]>>>) -> io::Result<()>,
+        allow_concatenated_archives: bool,
+    ) -> io::Result<()> {
+        super::run_read_entries_readers(
+            std::iter::once(self),
+            |entry| processor(entry.map(Into::into)),
+            allow_concatenated_archives,
+        )
+    }
+}
 
 pub(crate) struct SplitArchiveReader {
     #[cfg(feature = "memmap")]
@@ -26,31 +46,6 @@ impl SplitArchiveReader {
         {
             Ok(Self { files })
         }
-    }
-
-    pub(crate) fn transform_entries<'s, W, F, S>(
-        &'s mut self,
-        writer: W,
-        password: Option<&[u8]>,
-        limits: KdfCostLimits,
-        mut processor: F,
-        _strategy: S,
-    ) -> anyhow::Result<()>
-    where
-        W: io::Write,
-        F: FnMut(
-            io::Result<NormalEntry<Cow<'s, [u8]>>>,
-        ) -> io::Result<Option<NormalEntry<Cow<'s, [u8]>>>>,
-        S: TransformStrategy,
-    {
-        let context = TransformContext::new(password, limits);
-        let mut archive = Archive::write_header(writer)?;
-        self.for_each_read_entry(
-            |entry| S::transform(&mut archive, &context, entry, &mut processor),
-            false,
-        )?;
-        archive.finalize()?;
-        Ok(())
     }
 
     #[cfg(not(feature = "memmap"))]
@@ -79,9 +74,11 @@ impl SplitArchiveReader {
             processor,
         )
     }
+}
 
+impl ArchiveEntrySource for SplitArchiveReader {
     #[cfg(not(feature = "memmap"))]
-    pub(crate) fn for_each_read_entry<'s>(
+    fn for_each_read_entry<'s>(
         &'s mut self,
         mut processor: impl FnMut(io::Result<ReadEntry<Cow<'s, [u8]>>>) -> io::Result<()>,
         allow_concatenated_archives: bool,
@@ -94,7 +91,7 @@ impl SplitArchiveReader {
     }
 
     #[cfg(feature = "memmap")]
-    pub(crate) fn for_each_read_entry<'s>(
+    fn for_each_read_entry<'s>(
         &'s mut self,
         processor: impl FnMut(io::Result<ReadEntry<Cow<'s, [u8]>>>) -> io::Result<()>,
         allow_concatenated_archives: bool,
