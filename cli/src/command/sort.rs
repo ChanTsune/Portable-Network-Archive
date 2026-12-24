@@ -12,9 +12,11 @@ use crate::{
     },
 };
 use clap::{ArgAction, ArgGroup, Parser, ValueHint};
-use pna::{Archive, NormalEntry, ReadEntry, SolidEntryBuilder, WriteOptions};
+use pna::{Archive, KdfCostLimits, NormalEntry, ReadEntry, SolidEntryBuilder, WriteOptions};
 use std::{
+    borrow::Cow,
     fmt::{self, Display, Formatter},
+    io,
     path::PathBuf,
     str::FromStr,
 };
@@ -181,12 +183,41 @@ fn sort_archive(args: SortCommand, umask: Umask) -> anyhow::Result<()> {
     let password = ask_password(args.password)?;
     let archives = collect_split_archives(&args.archive.file)?;
     let mut source = SplitArchiveReader::new(archives)?;
-    let read_options = crate::command::read_options(password.as_deref(), limits);
-    let unsolid = args.transform_strategy.strategy() == SolidEntriesTransformStrategy::UnSolid;
+    let sorted = collect_sorted_entries(
+        &mut source,
+        &args.by,
+        password.as_deref(),
+        limits,
+        args.transform_strategy.strategy(),
+    )?;
+
+    let destination = resolve_rewrite_output(&args.archive.file, args.output, args.overwrite)?;
+    let mut staged = StagedArchive::new(destination.path, umask, destination.overwrite)?;
+    let mut archive = Archive::write_header(staged.as_file_mut())?;
+    for entry in sorted {
+        archive.add_entry(entry)?;
+    }
+    archive.finalize()?;
+
+    drop(source);
+
+    staged.commit()?;
+
+    Ok(())
+}
+
+fn collect_sorted_entries<'s>(
+    source: &'s mut impl ArchiveEntrySource,
+    keys: &[SortKey],
+    password: Option<&[u8]>,
+    limits: KdfCostLimits,
+    strategy: SolidEntriesTransformStrategy,
+) -> io::Result<Vec<ReadEntry<Cow<'s, [u8]>>>> {
+    let read_options = crate::command::read_options(password, limits);
+    let unsolid = strategy == SolidEntriesTransformStrategy::UnSolid;
     let mut entries = Vec::<NormalEntry<_>>::new();
     let mut sorted = Vec::<ReadEntry<_>>::new();
     source.for_each_read_entry(
-        #[hooq::skip_all]
         |entry| {
             match entry? {
                 ReadEntry::Normal(entry) => entries.push(entry),
@@ -196,18 +227,18 @@ fn sort_archive(args: SortCommand, umask: Umask) -> anyhow::Result<()> {
                             entries.push(entry?.into());
                         }
                     } else {
-                        sort_entries(&mut entries, &args.by);
+                        sort_entries(&mut entries, keys);
                         sorted.extend(entries.drain(..).map(ReadEntry::Normal));
                         let mut inner = entry
                             .entries(&read_options)?
-                            .collect::<std::io::Result<Vec<_>>>()?;
-                        sort_entries(&mut inner, &args.by);
+                            .collect::<io::Result<Vec<_>>>()?;
+                        sort_entries(&mut inner, keys);
                         let header = entry.header();
                         let options = WriteOptions::builder()
                             .compression(header.compression())
                             .encryption(header.encryption())
                             .cipher_mode(header.cipher_mode())
-                            .password(password.as_deref())
+                            .password(password)
                             .build();
                         let mut solid = SolidEntryBuilder::new(options)?;
                         for chunk in entry.extra_chunks() {
@@ -225,22 +256,9 @@ fn sort_archive(args: SortCommand, umask: Umask) -> anyhow::Result<()> {
         false,
     )?;
 
-    sort_entries(&mut entries, &args.by);
+    sort_entries(&mut entries, keys);
     sorted.extend(entries.into_iter().map(ReadEntry::Normal));
-
-    let destination = resolve_rewrite_output(&args.archive.file, args.output, args.overwrite)?;
-    let mut staged = StagedArchive::new(destination.path, umask, destination.overwrite)?;
-    let mut archive = Archive::write_header(staged.as_file_mut())?;
-    for entry in sorted {
-        archive.add_entry(entry)?;
-    }
-    archive.finalize()?;
-
-    drop(source);
-
-    staged.commit()?;
-
-    Ok(())
+    Ok(sorted)
 }
 
 fn sort_entries<T>(entries: &mut [NormalEntry<T>], keys: &[SortKey]) {
@@ -266,6 +284,42 @@ fn sort_entries<T>(entries: &mut [NormalEntry<T>], keys: &[SortKey]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collect_sorted_entries_from_reader() {
+        let first = pna::FileEntryBuilder::new("a.txt".into())
+            .unwrap()
+            .build()
+            .unwrap();
+        let second = pna::FileEntryBuilder::new("b.txt".into())
+            .unwrap()
+            .build()
+            .unwrap();
+        let mut input = Archive::write_header(Vec::new()).unwrap();
+        input.add_entry(second.clone()).unwrap();
+        input.add_entry(first.clone()).unwrap();
+        let input = input.finalize().unwrap();
+        let mut source = input.as_slice();
+
+        let entries = collect_sorted_entries(
+            &mut source,
+            &[SortKey::default()],
+            None,
+            KdfCostLimits::unbounded(),
+            SolidEntriesTransformStrategy::KeepSolid,
+        )
+        .unwrap();
+        let mut output = Archive::write_header(Vec::new()).unwrap();
+        for entry in entries {
+            output.add_entry(entry).unwrap();
+        }
+
+        let mut expected = Archive::write_header(Vec::new()).unwrap();
+        expected.add_entry(first).unwrap();
+        expected.add_entry(second).unwrap();
+        assert_eq!(output.finalize().unwrap(), expected.finalize().unwrap());
+        assert!(source.is_empty());
+    }
 
     #[test]
     fn parse_sort_key_default_order() {
