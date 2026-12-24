@@ -590,7 +590,7 @@ fn update_archive(args: UpdateCommand, umask: Umask) -> anyhow::Result<()> {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_update_archive<Strategy, W>(
-    source: &mut SplitArchiveReader,
+    source: &mut impl ArchiveEntrySource,
     password: Option<&[u8]>,
     limits: KdfCostLimits,
     create_options: &CreateOptions,
@@ -760,7 +760,8 @@ fn is_newer_than_archive(
 #[cfg(not(target_family = "wasm"))]
 mod tests {
     use super::*;
-    use pna::Duration;
+    use crate::command::core::{ModeStrategy, OwnerStrategy, TimestampStrategy};
+    use pna::{Duration, FileEntryBuilder, WriteOptions};
     use std::time::{Duration as StdDuration, SystemTime};
 
     fn test_dir(name: &str) -> PathBuf {
@@ -780,6 +781,46 @@ mod tests {
 
     fn archived(mtime: Duration) -> Metadata {
         Metadata::new().with_modified(Some(mtime))
+    }
+
+    #[test]
+    fn update_archive_from_reader_to_writer() {
+        let options = CreateOptions {
+            option: WriteOptions::store(),
+            keep_options: KeepOptions {
+                timestamp_strategy: TimestampStrategy::NoPreserve,
+                mode_strategy: ModeStrategy::Never,
+                owner_strategy: OwnerStrategy::Never,
+                xattr_strategy: XattrStrategy::Never,
+                acl_strategy: AclStrategy::Never,
+                fflags_strategy: FflagsStrategy::Never,
+                mac_metadata_strategy: MacMetadataStrategy::Never,
+            },
+            pathname_editor: PathnameEditor::new(None, None, false, false),
+        };
+        let mut builder = FileEntryBuilder::new("file.txt".into()).unwrap();
+        io::Write::write_all(&mut builder, b"content").unwrap();
+        let mut archive = Archive::write_header(Vec::new()).unwrap();
+        archive.add_entry(builder.build().unwrap()).unwrap();
+        let input = archive.finalize().unwrap();
+        let mut source = input.as_slice();
+        let mut output = Archive::write_header(Vec::new()).unwrap();
+        run_update_archive(
+            &mut source,
+            None,
+            KdfCostLimits::unbounded(),
+            &options,
+            Vec::new(),
+            false,
+            MissingTimePolicy::default(),
+            &mut output,
+            TransformStrategyUnSolid,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(output.finalize().unwrap(), input);
+        assert!(source.is_empty());
     }
 
     #[test]
