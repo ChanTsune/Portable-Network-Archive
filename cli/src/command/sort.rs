@@ -1,3 +1,4 @@
+use crate::ext::NormalEntryExt;
 use crate::{
     cli::{
         ArchiveFileArgs, PasswordArgs, SolidEntriesTransformStrategy,
@@ -176,11 +177,16 @@ fn sort_archive(args: SortCommand, umask: Umask) -> anyhow::Result<()> {
         #[hooq::skip_all]
         |entry| {
             match entry? {
-                ReadEntry::Normal(entry) => entries.push(entry),
+                ReadEntry::Normal(entry) => {
+                    entry.check_acl_rewrite()?;
+                    entries.push(entry);
+                }
                 ReadEntry::Solid(entry) => {
                     if unsolid {
                         for entry in entry.entries(&read_options)? {
-                            entries.push(entry?.into());
+                            let entry = entry?;
+                            entry.check_acl_rewrite()?;
+                            entries.push(entry.into());
                         }
                     } else {
                         sort_entries(&mut entries, &args.by);
@@ -201,6 +207,7 @@ fn sort_archive(args: SortCommand, umask: Umask) -> anyhow::Result<()> {
                             solid.add_extra_chunk(chunk.clone());
                         }
                         for entry in inner {
+                            entry.check_acl_rewrite()?;
                             solid.add_entry(entry)?;
                         }
                         sorted.push(ReadEntry::Solid(solid.build()?.into()));

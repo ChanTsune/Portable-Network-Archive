@@ -365,11 +365,17 @@ struct TableRow {
     entry_type: EntryType,
     xattrs: Vec<ExtendedAttribute>,
     acl: HashMap<chunk::AcePlatform, Vec<chunk::Ace>>,
+    acl_chunk: Option<pna::AclChunk>,
     privates: Vec<(ChunkType, usize)>,
     fflags: Vec<String>,
 }
 
 impl TableRow {
+    #[inline]
+    fn has_acl(&self) -> bool {
+        self.acl_chunk.is_some() || !self.acl.is_empty()
+    }
+
     #[inline]
     fn permission_mode(&self) -> u16 {
         self.ownership.mode.unwrap_or(0)
@@ -388,8 +394,16 @@ impl TableRow {
         RawChunk<T>: Chunk,
     {
         let metadata = entry.metadata();
-        // Only parse ACL if needed
-        let acl = if collect.acl {
+        let acl_chunk = if collect.acl {
+            entry.acl_chunk()?
+        } else {
+            None
+        };
+        let acl = if let Some(chunk) = acl_chunk.as_ref().filter(|acl| acl.is_supported()) {
+            crate::utils::acl::legacy::view(chunk)?
+                .into_iter()
+                .collect()
+        } else if collect.acl {
             entry.acl()?
         } else {
             HashMap::new()
@@ -455,12 +469,17 @@ impl TableRow {
                 Vec::new()
             },
             acl,
+            acl_chunk,
             // Only collect private chunks if needed
             privates: if collect.privates {
                 entry
                     .extra_chunks()
                     .iter()
-                    .filter(|it| it.ty() != chunk::faCe && it.ty() != chunk::faCl)
+                    .filter(|it| {
+                        it.ty() != chunk::faCe
+                            && it.ty() != chunk::faCl
+                            && it.ty() != ChunkType::aCLS
+                    })
                     .map(|it| (it.ty(), it.data().len()))
                     .collect()
             } else {
@@ -827,7 +846,7 @@ fn bsd_tar_list_entries_to(
     for row in entries {
         let nlink = 0; // BSD tar show always 0
         let permission = row.permission_mode();
-        let has_acl = !row.acl.is_empty();
+        let has_acl = row.has_acl();
         let perm = PermissionDisplay::bsdtar(&row.entry_type, permission, has_acl);
         let size = row.raw_size.unwrap_or(0);
         let mtime = bsd_tar_time(now, &tz, row.modified.unwrap_or(now));
@@ -944,7 +963,7 @@ fn detail_list_entries_to(
         builder.push_record(header.into_iter().flatten());
     }
     for content in entries {
-        let has_acl = !content.acl.is_empty();
+        let has_acl = content.has_acl();
         let has_xattr = !content.xattrs.is_empty();
         let permission_mode = content.permission_mode();
         let (user, group) = if !has_owner_group_identity(&content.ownership) {
@@ -1000,6 +1019,16 @@ fn detail_list_entries_to(
             .flatten(),
         );
         if options.show_acl {
+            if let Some(chunk) = &content.acl_chunk
+                && content.acl.is_empty()
+            {
+                builder.push_record([
+                    String::new(),
+                    String::new(),
+                    format!("aCLS: {}", const_hex::display(&chunk.to_bytes())),
+                ]);
+                acl_rows.push(builder.count_records());
+            }
             let acl = content.acl.into_iter().flat_map(|(platform, ace)| {
                 ace.into_iter().map(move |it| chunk::AceWithPlatform {
                     platform: Some(platform.clone()),
@@ -1318,6 +1347,8 @@ struct FileInfo<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     acl: Option<Vec<AclEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    acl_chunk: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     xattr: Option<Vec<XAttr<'a>>>,
 }
 
@@ -1374,7 +1405,7 @@ fn json_line_entries_to(
                     &it.entry_type,
                     permission_mode,
                     !it.xattrs.is_empty(),
-                    !it.acl.is_empty(),
+                    it.has_acl(),
                 )
                 .to_string(),
                 owner,
@@ -1402,6 +1433,13 @@ fn json_line_entries_to(
                         })
                         .collect()
                 }),
+                acl_chunk: if show_acl && it.acl.is_empty() {
+                    it.acl_chunk
+                        .as_ref()
+                        .map(|chunk| const_hex::encode(chunk.to_bytes()))
+                } else {
+                    None
+                },
                 xattr: show_xattr.then(|| {
                     it.xattrs
                         .iter()
@@ -1496,7 +1534,7 @@ fn delimited_entries_to(
                         &row.entry_type,
                         permission_mode,
                         !row.xattrs.is_empty(),
-                        !row.acl.is_empty(),
+                        row.has_acl(),
                     )
                     .to_string(),
                 ),

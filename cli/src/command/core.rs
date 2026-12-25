@@ -23,6 +23,7 @@ pub(crate) use self::staged_archive::StagedArchive;
 pub(crate) use self::timestamp::{TimeSource, TimestampStrategy, cmp_at_stored_precision};
 use crate::{
     cli::{CipherAlgorithmArgs, CompressionAlgorithmArgs, HashAlgorithmArgs, MissingTimePolicy},
+    ext::NormalEntryExt,
     utils::{self, fs::HardlinkResolver},
 };
 pub(crate) use iter::ReorderByIndex;
@@ -160,13 +161,32 @@ impl XattrStrategy {
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub(crate) enum AclStrategy {
+    Default,
     Never,
     Always,
 }
 
 impl AclStrategy {
     pub(crate) const fn from_flag(preserve: bool) -> Self {
-        if preserve { Self::Always } else { Self::Never }
+        Self::from_flags(preserve, false)
+    }
+
+    pub(crate) const fn from_flags(preserve: bool, no_preserve: bool) -> Self {
+        if no_preserve {
+            Self::Never
+        } else if preserve {
+            Self::Always
+        } else {
+            Self::Default
+        }
+    }
+
+    pub(crate) const fn preserves(self, mac_metadata: MacMetadataStrategy) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Always if cfg!(feature = "acl") => true,
+            _ => cfg!(target_os = "macos") && matches!(mac_metadata, MacMetadataStrategy::Always),
+        }
     }
 }
 
@@ -1131,16 +1151,16 @@ pub(crate) fn build_entry_metadata(
             .with_permission_mode(Some(pna::PermissionMode::from(mode)));
     }
     // On macOS, when mac_metadata_strategy is Always, AppleDouble packing via copyfile()
-    // already includes xattrs and ACLs. Skip separate handling to avoid duplication.
+    // already includes xattrs. Skip separate handling to avoid duplication.
     #[cfg(target_os = "macos")]
-    let skip_xattr_acl = matches!(
+    let skip_xattr = matches!(
         keep_options.mac_metadata_strategy,
         MacMetadataStrategy::Always
     );
     #[cfg(not(target_os = "macos"))]
-    let skip_xattr_acl = false;
+    let skip_xattr = false;
 
-    if !skip_xattr_acl && matches!(keep_options.xattr_strategy, XattrStrategy::Always) {
+    if !skip_xattr && matches!(keep_options.xattr_strategy, XattrStrategy::Always) {
         match utils::fs::get_xattrs(path, !meta.file_type().is_symlink()) {
             Ok(xattrs) => metadata = metadata.with_xattrs(xattrs),
             Err(e) if e.kind() == io::ErrorKind::Unsupported => {
@@ -1168,63 +1188,45 @@ pub(crate) fn collect_extra_chunks(
     keep_options: &KeepOptions,
     meta: &fs::Metadata,
 ) -> io::Result<Vec<pna::RawChunk>> {
-    #[cfg_attr(not(any(feature = "acl", target_os = "macos")), allow(unused_imports))]
-    use pna::RawChunk;
-
     let mut chunks = Vec::new();
 
-    // On macOS, when mac_metadata_strategy is Always, AppleDouble packing via copyfile()
-    // already includes xattrs and ACLs. Skip separate handling to avoid duplication.
-    #[cfg(target_os = "macos")]
-    let skip_acl = matches!(
-        keep_options.mac_metadata_strategy,
-        MacMetadataStrategy::Always
-    );
-    #[cfg(not(target_os = "macos"))]
-    let skip_acl = false;
+    #[cfg(not(feature = "acl"))]
+    if matches!(keep_options.acl_strategy, AclStrategy::Always) {
+        log::warn!("Please enable `acl` feature and rebuild and install pna.");
+    }
+    #[cfg(any(feature = "acl", target_os = "macos"))]
+    let keep_acl = keep_options
+        .acl_strategy
+        .preserves(keep_options.mac_metadata_strategy);
 
-    #[cfg(feature = "acl")]
-    if !skip_acl {
-        #[cfg(any(
-            target_os = "linux",
-            target_os = "freebsd",
-            target_os = "macos",
-            windows
-        ))]
-        if let AclStrategy::Always = keep_options.acl_strategy {
-            use crate::chunk;
-            let follow_links = !meta.file_type().is_symlink();
-            let acl_result = utils::acl::get_facl(path, follow_links);
-            match acl_result {
-                Ok(acl) => {
-                    chunks.push(RawChunk::from_data(chunk::faCl, acl.platform.to_bytes()));
-                    for ace in acl.entries {
-                        chunks.push(RawChunk::from_data(chunk::faCe, ace.to_bytes()));
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
-                    log::warn!(
-                        "ACL not supported on this filesystem, skipping '{}': {}",
-                        path.display(),
-                        e
-                    );
-                }
-                Err(e) => return Err(e),
+    #[cfg(any(
+        target_os = "macos",
+        all(
+            feature = "acl",
+            any(target_os = "linux", target_os = "freebsd", windows)
+        )
+    ))]
+    if keep_acl {
+        match utils::acl::native::capture(path, !meta.file_type().is_symlink()) {
+            Ok(Some(acl)) => chunks.push(acl.into_raw_chunk()),
+            Ok(None) => {}
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                log::warn!("Cannot record ACL for '{}': {e}", path.display());
             }
-        }
-        #[cfg(not(any(
-            target_os = "linux",
-            target_os = "freebsd",
-            target_os = "macos",
-            windows
-        )))]
-        if let AclStrategy::Always = keep_options.acl_strategy {
-            log::warn!("Currently acl is not supported on this platform.");
+            Err(e) => return Err(e),
         }
     }
-    #[cfg(not(feature = "acl"))]
-    if let AclStrategy::Always = keep_options.acl_strategy {
-        log::warn!("Please enable `acl` feature and rebuild and install pna.");
+    #[cfg(all(
+        feature = "acl",
+        not(any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "freebsd",
+            windows
+        ))
+    ))]
+    if keep_acl {
+        log::warn!("ACL support is not available in this build.");
     }
     if let FflagsStrategy::Always = keep_options.fflags_strategy {
         let follow_links = !meta.file_type().is_symlink();
@@ -1244,7 +1246,7 @@ pub(crate) fn collect_extra_chunks(
             Err(e) => return Err(e),
         }
     }
-    // macOS metadata (AppleDouble) - packs xattrs, ACLs, resource forks via copyfile()
+    // macOS metadata (AppleDouble) - packs xattrs and resource forks.
     #[cfg(target_os = "macos")]
     if let MacMetadataStrategy::Always = keep_options.mac_metadata_strategy {
         let follow_links = !meta.file_type().is_symlink();
@@ -1252,7 +1254,10 @@ pub(crate) fn collect_extra_chunks(
             Ok(apple_double_data) => {
                 if !apple_double_data.is_empty() {
                     let len = apple_double_data.len();
-                    chunks.push(RawChunk::from_data(crate::chunk::maMd, apple_double_data));
+                    chunks.push(pna::RawChunk::from_data(
+                        crate::chunk::maMd,
+                        apple_double_data,
+                    ));
                     log::debug!(
                         "Packed macOS metadata for '{}' ({len} bytes)",
                         path.display(),
@@ -1328,6 +1333,7 @@ impl TransformStrategy for TransformStrategyUnSolid {
             ReadEntry::Solid(s) => {
                 for n in s.entries(&context.read_options)? {
                     if let Some(entry) = transformer(n.map(Into::into))? {
+                        entry.check_acl_rewrite()?;
                         archive.add_entry(entry)?;
                     }
                 }
@@ -1335,6 +1341,7 @@ impl TransformStrategy for TransformStrategyUnSolid {
             }
             ReadEntry::Normal(n) => {
                 if let Some(entry) = transformer(Ok(n))? {
+                    entry.check_acl_rewrite()?;
                     archive.add_entry(entry)?;
                 }
                 Ok(())
@@ -1371,6 +1378,7 @@ impl TransformStrategy for TransformStrategyKeepSolid {
                 archive.write_solid_with(option, |solid| {
                     for n in s.entries(&context.read_options)? {
                         if let Some(entry) = transformer(n.map(Into::into))? {
+                            entry.check_acl_rewrite()?;
                             solid.add_entry(entry)?;
                         }
                     }
@@ -1379,6 +1387,7 @@ impl TransformStrategy for TransformStrategyKeepSolid {
             }
             ReadEntry::Normal(n) => {
                 if let Some(entry) = transformer(Ok(n))? {
+                    entry.check_acl_rewrite()?;
                     archive.add_entry(entry)?;
                 }
                 Ok(())
@@ -2011,6 +2020,8 @@ fn transform_normal_entry(
         log::debug!("Skip: {original_name}");
         return Ok(None);
     };
+
+    entry.check_acl_rewrite()?;
 
     let mut result = if new_name == *original_name {
         // A name the editor left alone is not a rename, so it must not be sent

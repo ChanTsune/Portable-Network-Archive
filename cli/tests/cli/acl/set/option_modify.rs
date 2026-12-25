@@ -5,7 +5,7 @@ use portable_network_archive::cli;
 use predicates::prelude::*;
 
 /// Precondition: A pre-built archive (zstd.pna) is available.
-/// Action: Set user ACL with `-m u:test:r,w,x`.
+/// Action: Set user ACL with `-m u:test:read_data,write_data,x`.
 /// Expectation: User ACL is applied and verified via `acl get`.
 #[test]
 fn acl_set_modify_user() {
@@ -22,8 +22,10 @@ fn acl_set_modify_user() {
         "-f",
         "acl_set_modify_user/zstd.pna",
         "raw/text.txt",
+        "--platform",
+        "freebsd",
         "-m",
-        "u:test:r,w,x",
+        "u:test:read_data,write_data,x",
     ])
     .unwrap()
     .execute()
@@ -42,7 +44,9 @@ fn acl_set_modify_user() {
         ])
         .assert()
         .success()
-        .stdout(predicate::str::contains(":u:test:allow:r|w|x"));
+        .stdout(predicate::str::contains(
+            ":u:test:allow:x|read_data|write_data",
+        ));
 
     // Verify non-target entries have no ACLs
     cargo_bin_cmd!("pna")
@@ -65,7 +69,7 @@ fn acl_set_modify_user() {
 }
 
 /// Precondition: A pre-built archive (zstd.pna) is available.
-/// Action: Set user ACL, then set group ACL with `-m g:test_group:r,w,x`.
+/// Action: Set user ACL, then set group ACL with `-m g:test_group:read_data,write_data,x`.
 /// Expectation: Both user and group ACLs exist on the entry.
 #[test]
 fn acl_set_modify_group() {
@@ -82,8 +86,10 @@ fn acl_set_modify_group() {
         "-f",
         "acl_set_modify_group/zstd.pna",
         "raw/text.txt",
+        "--platform",
+        "freebsd",
         "-m",
-        "u:test:r,w,x",
+        "u:test:read_data,write_data,x",
     ])
     .unwrap()
     .execute()
@@ -99,8 +105,10 @@ fn acl_set_modify_group() {
         "-f",
         "acl_set_modify_group/zstd.pna",
         "raw/text.txt",
+        "--platform",
+        "freebsd",
         "-m",
-        "g:test_group:r,w,x",
+        "g:test_group:read_data,write_data,x",
     ])
     .unwrap()
     .execute()
@@ -120,7 +128,8 @@ fn acl_set_modify_group() {
         .assert()
         .success()
         .stdout(
-            predicate::str::contains(":u:test:allow:r|w|x")
-                .and(predicate::str::contains(":g:test_group:allow:r|w|x")),
+            predicate::str::contains(":u:test:allow:x|read_data|write_data").and(
+                predicate::str::contains(":g:test_group:allow:x|read_data|write_data"),
+            ),
         );
 }
