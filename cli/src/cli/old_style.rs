@@ -77,31 +77,39 @@ pub fn expand_bsdtar_old_style_args(args: Vec<OsString>) -> Vec<OsString> {
 /// In bsdtar, `-W <name>` is equivalent to `--<name>`, and `-W <name>=<value>` is
 /// equivalent to `--<name>=<value>`. The argument may also be run-in (`-W<name>`),
 /// and `W` may terminate a short-option group (`-xW<name>`, `-xW <name>`).
-pub fn expand_bsdtar_w_option(args: Vec<OsString>) -> Vec<OsString> {
+pub fn expand_bsdtar_w_option(mut args: Vec<OsString>) -> Vec<OsString> {
     let Some(after_subcommand) = find_bsdtar_subcommand(&args) else {
         return args;
     };
 
-    let mut result = args[..after_subcommand].to_vec();
-    let mut iter = args[after_subcommand..].iter();
+    let mut iter = args.split_off(after_subcommand).into_iter();
+    let mut result = args;
     let mut past_double_dash = false;
     while let Some(arg) = iter.next() {
         if !past_double_dash && arg == "--" {
             past_double_dash = true;
-            result.push(arg.clone());
-        } else if !past_double_dash && let Some((leading, run_in)) = split_w_option(arg) {
-            match run_in.or_else(|| iter.next().map(OsString::as_os_str)) {
+            result.push(arg);
+        } else if !past_double_dash && let Some((leading, run_in)) = split_w_option(&arg) {
+            match run_in {
                 Some(value) => {
                     result.extend(leading.map(OsString::from));
                     let mut long_form = OsString::from("--");
                     long_form.push(value);
                     result.push(long_form);
                 }
-                // `-W` without an argument; keep it for clap to report.
-                None => result.push(arg.clone()),
+                None => match iter.next() {
+                    Some(value) => {
+                        result.extend(leading.map(OsString::from));
+                        let mut long_form = OsString::from("--");
+                        long_form.push(&value);
+                        result.push(long_form);
+                    }
+                    // `-W` without an argument; keep it for clap to report.
+                    None => result.push(arg),
+                },
             }
         } else {
-            result.push(arg.clone());
+            result.push(arg);
         }
     }
     result
