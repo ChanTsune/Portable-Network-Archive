@@ -81,19 +81,20 @@ jobs:
         if: ${{ matrix.name == 'ubuntu' }}
         run: |
           sudo apt update
-          sudo apt install -y libacl1-dev libssl-dev pkg-config autoconf automake libtool
+          sudo apt install -y libacl1-dev libssl-dev pkg-config autoconf automake libtool \
+            zlib1g-dev libbz2-dev liblzma-dev liblz4-dev libzstd-dev libxml2-dev libicu-dev
 
       - name: Install build dependencies (macOS)
         if: ${{ matrix.name == 'macos' }}
         run: |
-          brew install autoconf automake libtool make pkg-config
+          brew install autoconf automake libtool make pkg-config zlib bzip2 xz lz4 zstd
 
       - name: Restore libarchive build
         id: libarchive_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: libarchive
-          key: "libarchive-${{ env.LIBARCHIVE_REF }}-${{ matrix.name }}-${{ runner.arch }}"
+          key: "libarchive-static-v1-${{ env.LIBARCHIVE_REF }}-${{ matrix.name }}-${{ runner.arch }}"
 
       - name: Clone libarchive
         if: ${{ steps.libarchive_cache.outputs.cache-hit != 'true' }}
@@ -110,11 +111,30 @@ jobs:
           cd libarchive
           JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)"
           MAKE="$(command -v gmake || command -v make)"
+          # Prefer archives without changing how the linker resolves system libraries.
+          mkdir "$RUNNER_TEMP/static-libs"
+          export LDFLAGS="-L$RUNNER_TEMP/static-libs"
           if [ "$MATRIX_NAME" = "macos" ]; then
             export LIBTOOLIZE=glibtoolize
+            prefix="$(brew --prefix)/opt"
+            for formula in zlib bzip2 xz lz4 zstd; do
+              ln -s "$prefix/$formula/lib/"*.a "$RUNNER_TEMP/static-libs/"
+              CPPFLAGS="-I$prefix/$formula/include ${CPPFLAGS:-}"
+            done
+            export CPPFLAGS
+          else
+            libdir="/usr/lib/$(gcc -print-multiarch)"
+            for lib in acl crypto z bz2 lzma lz4 zstd xml2 icuuc icudata; do
+              test -f "$libdir/lib$lib.a"
+              ln -s "$libdir/lib$lib.a" "$RUNNER_TEMP/static-libs/"
+            done
+            # Static libxml2 needs its private dependencies, including ICU's C++ runtime.
+            LIBXML2_PC_LIBS="$(pkg-config --static --libs libxml-2.0) -lstdc++ -lm"
+            export LIBXML2_PC_LIBS
           fi
           ./build/autogen.sh
-          ./configure --enable-bsdtar --disable-bsdcpio --disable-bsdcat --disable-bsdunzip
+          ./configure --disable-shared --enable-static --enable-bsdtar=static \
+            --disable-bsdcpio --disable-bsdcat --disable-bsdunzip
           "${MAKE}" tar/test/list.h
           "${MAKE}" -j"${JOBS}" bsdtar_test bsdtar
 
@@ -124,20 +144,15 @@ jobs:
         working-directory: libarchive
         env:
           BE: msvc
+          # Append /MT to every cl invocation, including the dependency builds.
+          _CL_: /MT
         run: |
           set ROOT=%CD%
-          call build\ci\github_actions\ci.cmd deplibs
+          call build\ci\github_actions\ci.cmd deplibs || exit /b 1
           cd /d "%ROOT%"
-          call build\ci\github_actions\ci.cmd configure
+          call build\ci\github_actions\ci.cmd configure || exit /b 1
           cd /d "%ROOT%"
           call build\ci\github_actions\ci.cmd build
-
-      - name: Save libarchive build
-        if: ${{ steps.libarchive_cache.outputs.cache-hit != 'true' && github.ref_name == github.event.repository.default_branch }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: libarchive
-          key: "${{ steps.libarchive_cache.outputs.cache-primary-key }}"
 
       - name: Locate built binaries
         run: |
@@ -153,6 +168,47 @@ jobs:
           test -f "${BSDTAR_TEST_BIN}"
           echo "BSDTAR_BIN=${BSDTAR_BIN}" >> "$GITHUB_ENV"
           echo "BSDTAR_TEST_BIN=${BSDTAR_TEST_BIN}" >> "$GITHUB_ENV"
+
+      - name: Verify bsdtar features and linkage
+        run: |
+          version="$("$BSDTAR_BIN" --version)"
+          echo "$version"
+          features=(zlib bz2lib liblzma libzstd)
+          case "$MATRIX_NAME" in
+            ubuntu)
+              features+=(liblz4 libacl openssl)
+              grep -q '^#define HAVE_LIBXML_XMLREADER_H 1$' libarchive/config.h
+              deps="$(readelf -d "$BSDTAR_BIN" | grep NEEDED)"
+              dynamic='lib(archive|acl|crypto|z|bz2|lzma|lz4|zstd|xml2|icu[a-z]+)\.so'
+              ;;
+            macos)
+              features+=(liblz4)
+              deps="$(otool -L "$BSDTAR_BIN" | tail -n +2)"
+              dynamic='lib(archive|z|bz2|lzma|lz4|zstd)\.|/opt/homebrew/|/usr/local/'
+              ;;
+            windows)
+              deps="$(llvm-objdump -p "$BSDTAR_BIN" | grep 'DLL Name:')"
+              dynamic='(archive|zlib|bz2|lzma|zstd|vcruntime|msvcp|ucrtbase|api-ms-win-crt)'
+              ;;
+          esac
+          echo "$deps"
+          for feature in "${features[@]}"; do
+            if [[ "$version" != *" $feature/"* ]]; then
+              echo "Missing bsdtar feature: $feature" >&2
+              exit 1
+            fi
+          done
+          if grep -Ei "$dynamic" <<< "$deps"; then
+            echo "Unexpected dynamic dependency in bsdtar" >&2
+            exit 1
+          fi
+
+      - name: Save libarchive build
+        if: ${{ steps.libarchive_cache.outputs.cache-hit != 'true' && github.ref_name == github.event.repository.default_branch }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: libarchive
+          key: "${{ steps.libarchive_cache.outputs.cache-primary-key }}"
 
       # Tar preserves executable bits needed by bsdtar_test.
       - name: Package libarchive build
