@@ -3,7 +3,7 @@
 use crate::util::bounded::{LengthExceeded, str::BoundedString};
 use crate::{Duration, UnknownValueError};
 use crate::{RawChunk, entry::ExtendedAttribute};
-use std::io::{self, Read};
+use std::io;
 use std::ops::Deref;
 use std::str::{self, FromStr};
 
@@ -358,44 +358,31 @@ impl Permission {
         self.permission
     }
 
-    pub(crate) fn try_from_bytes(mut bytes: &[u8]) -> io::Result<Self> {
-        let uid = u64::from_be_bytes({
-            let mut buf = [0; 8];
-            bytes.read_exact(&mut buf)?;
-            buf
-        });
-        let uname_len = {
-            let mut buf = [0; 1];
-            bytes.read_exact(&mut buf)?;
-            buf[0] as usize
-        };
-        let uname = String::from_utf8({
-            let mut buf = vec![0; uname_len];
-            bytes.read_exact(&mut buf)?;
-            buf
-        })
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let gid = u64::from_be_bytes({
-            let mut buf = [0; 8];
-            bytes.read_exact(&mut buf)?;
-            buf
-        });
-        let gname_len = {
-            let mut buf = [0; 1];
-            bytes.read_exact(&mut buf)?;
-            buf[0] as usize
-        };
-        let gname = String::from_utf8({
-            let mut buf = vec![0; gname_len];
-            bytes.read_exact(&mut buf)?;
-            buf
-        })
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let permission = u16::from_be_bytes({
-            let mut buf = [0; 2];
-            bytes.read_exact(&mut buf)?;
-            buf
-        });
+    pub(crate) fn try_from_bytes(bytes: &[u8]) -> io::Result<Self> {
+        let (uid, bytes) = bytes
+            .split_first_chunk::<8>()
+            .ok_or(io::ErrorKind::UnexpectedEof)?;
+        let uid = u64::from_be_bytes(*uid);
+        let (&uname_len, bytes) = bytes.split_first().ok_or(io::ErrorKind::UnexpectedEof)?;
+        let (uname, bytes) = bytes
+            .split_at_checked(uname_len as usize)
+            .ok_or(io::ErrorKind::UnexpectedEof)?;
+        let uname = String::from_utf8(uname.to_owned())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let (gid, bytes) = bytes
+            .split_first_chunk::<8>()
+            .ok_or(io::ErrorKind::UnexpectedEof)?;
+        let gid = u64::from_be_bytes(*gid);
+        let (&gname_len, bytes) = bytes.split_first().ok_or(io::ErrorKind::UnexpectedEof)?;
+        let (gname, bytes) = bytes
+            .split_at_checked(gname_len as usize)
+            .ok_or(io::ErrorKind::UnexpectedEof)?;
+        let gname = String::from_utf8(gname.to_owned())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let (permission, _) = bytes
+            .split_first_chunk::<2>()
+            .ok_or(io::ErrorKind::UnexpectedEof)?;
+        let permission = u16::from_be_bytes(*permission);
         Ok(Self {
             uid,
             uname,
@@ -444,7 +431,7 @@ impl OwnerUserName {
             .get(..len as usize)
             .ok_or(io::ErrorKind::UnexpectedEof)?;
         let s = str::from_utf8(s).map_err(|_| io::ErrorKind::InvalidData)?;
-        Self::new(s.to_owned()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        Self::new(s).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 }
 
@@ -517,7 +504,7 @@ impl OwnerGroupName {
             .get(..len as usize)
             .ok_or(io::ErrorKind::UnexpectedEof)?;
         let s = str::from_utf8(s).map_err(|_| io::ErrorKind::InvalidData)?;
-        Self::new(s.to_owned()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        Self::new(s).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 }
 
@@ -590,7 +577,7 @@ impl OwnerUserSid {
             .get(..len as usize)
             .ok_or(io::ErrorKind::UnexpectedEof)?;
         let s = str::from_utf8(s).map_err(|_| io::ErrorKind::InvalidData)?;
-        Self::new(s.to_owned()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        Self::new(s).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 }
 
@@ -663,7 +650,7 @@ impl OwnerGroupSid {
             .get(..len as usize)
             .ok_or(io::ErrorKind::UnexpectedEof)?;
         let s = str::from_utf8(s).map_err(|_| io::ErrorKind::InvalidData)?;
-        Self::new(s.to_owned()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        Self::new(s).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 }
 
@@ -848,10 +835,9 @@ impl LinkTargetType {
     /// - Known values (0, 1, 2): `Ok(Some(variant))`
     /// - Unrecognized values (3-255): `Ok(None)` (graceful fallback)
     /// - Insufficient data: `Err`
-    pub(crate) fn try_from_bytes(mut bytes: &[u8]) -> io::Result<Option<Self>> {
-        let mut buf = [0u8; 1];
-        bytes.read_exact(&mut buf)?;
-        Ok(Self::try_from(buf[0]).ok())
+    pub(crate) fn try_from_bytes(bytes: &[u8]) -> io::Result<Option<Self>> {
+        let (&value, _) = bytes.split_first().ok_or(io::ErrorKind::UnexpectedEof)?;
+        Ok(Self::try_from(value).ok())
     }
 }
 
@@ -1124,7 +1110,7 @@ mod tests {
 
     #[test]
     fn link_target_type_trailing_bytes_ignored() {
-        // read_exact reads only 1 byte; trailing bytes are silently ignored
+        // only the first byte is read; trailing bytes are silently ignored
         assert_eq!(
             LinkTargetType::try_from_bytes(&[0x01, 0xFF, 0xFF]).unwrap(),
             Some(LinkTargetType::File),
