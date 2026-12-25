@@ -231,13 +231,10 @@ pub(crate) fn rename_no_overwrite(src: impl AsRef<Path>, dst: impl AsRef<Path>) 
 pub(crate) fn read_first_non_empty_line<P: AsRef<Path>>(path: P) -> io::Result<Option<String>> {
     let file = fs::File::open(path)?;
     let reader = io::BufReader::new(file);
-    for line in reader.lines() {
-        let line = line?;
-        if !line.is_empty() {
-            return Ok(Some(line));
-        }
-    }
-    Ok(None)
+    reader
+        .lines()
+        .find(|line| !matches!(line, Ok(s) if s.is_empty()))
+        .transpose()
 }
 
 #[cfg(test)]
