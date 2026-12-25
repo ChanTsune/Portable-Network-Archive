@@ -40,9 +40,7 @@ pub fn read_signature(bytes: &[u8]) -> io::Result<&[u8]> {
 /// ```
 #[inline]
 pub fn is_pna(bytes: &[u8]) -> bool {
-    bytes
-        .split_first_chunk::<{ PNA_SIGNATURE.len() }>()
-        .is_some_and(|(signature, _)| crate::format::validate_signature(signature).is_ok())
+    bytes.starts_with(PNA_SIGNATURE)
 }
 
 #[cfg(test)]
