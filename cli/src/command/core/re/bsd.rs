@@ -1,5 +1,5 @@
 use regex::{Captures, Regex};
-use std::{fmt::Debug, str::FromStr};
+use std::{borrow::Cow, fmt::Debug, str::FromStr};
 
 #[derive(thiserror::Error, Clone, Debug, PartialEq)]
 pub(crate) enum SubstitutionError {
@@ -135,12 +135,12 @@ impl SubstitutionRules {
     }
 
     #[inline]
-    pub(crate) fn apply(
+    pub(crate) fn apply<'a>(
         &self,
-        name: impl Into<String>,
+        name: impl Into<Cow<'a, str>>,
         is_symlink: bool,
         is_hardlink: bool,
-    ) -> String {
+    ) -> Cow<'a, str> {
         apply_substitutions(name, &self.0, is_symlink, is_hardlink)
     }
 }
@@ -150,14 +150,18 @@ impl SubstitutionRules {
 /// Each rule operates on the remainder of the source string after previous rules
 /// consumed their matched portions. The `from_begin` flag (`b`/`B`) resets the
 /// source to the accumulated result before applying that rule.
-fn apply_substitutions(
-    name: impl Into<String>,
+fn apply_substitutions<'a>(
+    name: impl Into<Cow<'a, str>>,
     substitutions: &[SubstitutionRule],
     is_symlink: bool,
     is_hardlink: bool,
-) -> String {
+) -> Cow<'a, str> {
     let original = name.into();
-    let mut source = original.clone();
+    // The source starts out identical to the original; borrow it instead of
+    // cloning. It is only replaced (with an owned value) when a `from_begin`
+    // rule resets matching to the accumulated result, which requires a
+    // previous match.
+    let mut source = Cow::Borrowed(original.as_ref());
     let mut pos: usize = 0;
     let mut result = String::new();
     let mut got_match = false;
@@ -171,7 +175,7 @@ fn apply_substitutions(
         // from_begin: reset matching position to accumulated result
         if rule.from_begin && got_match {
             result.push_str(&source[pos..]);
-            source = std::mem::take(&mut result);
+            source = Cow::Owned(std::mem::take(&mut result));
             pos = 0;
         }
 
@@ -214,9 +218,11 @@ fn apply_substitutions(
         if print_match {
             eprintln!("{original} >> {result}");
         }
-        result
+        Cow::Owned(result)
     } else {
-        source
+        // No rule matched, so the source was never replaced and still holds
+        // the original input.
+        original
     }
 }
 

@@ -128,16 +128,18 @@ impl TransformRule {
     }
 }
 
-fn apply_transforms(
-    input: impl Into<String>,
+fn apply_transforms<'a>(
+    input: impl Into<Cow<'a, str>>,
     expressions: &[TransformRule],
     is_symlink: bool,
     is_hardlink: bool,
-) -> String {
+) -> Cow<'a, str> {
     let mut output = input.into();
     for rule in expressions {
-        if let Some(applied) = rule.apply(&output, is_symlink, is_hardlink) {
-            output = applied.into_owned();
+        // `Cow::Borrowed` means the rule did not match and the input is
+        // returned unchanged, so only an owned result replaces the output.
+        if let Some(Cow::Owned(applied)) = rule.apply(&output, is_symlink, is_hardlink) {
+            output = Cow::Owned(applied);
         }
     }
     output
@@ -153,12 +155,12 @@ impl TransformRules {
     }
 
     #[inline]
-    pub(crate) fn apply(
+    pub(crate) fn apply<'a>(
         &self,
-        input: impl Into<String>,
+        input: impl Into<Cow<'a, str>>,
         is_symlink: bool,
         is_hardlink: bool,
-    ) -> String {
+    ) -> Cow<'a, str> {
         apply_transforms(input, &self.0, is_symlink, is_hardlink)
     }
 }
