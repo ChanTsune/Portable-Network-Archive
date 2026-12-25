@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, MutexGuard},
 };
 
 struct PathOrderState {
@@ -67,14 +67,27 @@ impl Drop for PathOrderGuard {
 
 /// Waits until `current_seq >= seq`, then sets it to `seq + 1`.
 /// Uses poison-recovery to prevent double-panic during unwinding.
-fn advance_seq(state: &PathOrderState, seq: usize) {
-    let mut current = state.current_seq.lock().unwrap_or_else(|e| e.into_inner());
-    while *current < seq {
-        current = state
-            .condvar
-            .wait(current)
-            .unwrap_or_else(|e| e.into_inner());
+/// `Condvar::wait_while` returns `Err` on poison without re-evaluating the
+/// condition, so recovery must loop back into the wait instead of proceeding.
+fn wait_while_recovering<'a>(
+    state: &'a PathOrderState,
+    mut current: MutexGuard<'a, usize>,
+    mut condition: impl FnMut(&mut usize) -> bool,
+) -> MutexGuard<'a, usize> {
+    loop {
+        match state.condvar.wait_while(current, &mut condition) {
+            Ok(guard) => return guard,
+            Err(e) => current = e.into_inner(),
+        }
     }
+}
+
+fn advance_seq(state: &PathOrderState, seq: usize) {
+    let current = state
+        .current_seq
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut current = wait_while_recovering(state, current, |current| *current < seq);
     *current = seq + 1;
     state.condvar.notify_all();
 }
@@ -118,13 +131,11 @@ impl PathOrderTicket {
             .state
             .take()
             .expect("wait_for_turn called on consumed ticket");
-        let mut current = state.current_seq.lock().unwrap_or_else(|e| e.into_inner());
-        while *current != self.seq {
-            current = state
-                .condvar
-                .wait(current)
-                .unwrap_or_else(|e| e.into_inner());
-        }
+        let current = state
+            .current_seq
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = wait_while_recovering(&state, current, |current| *current != self.seq);
         drop(current);
         PathOrderGuard(state, self.seq)
     }
