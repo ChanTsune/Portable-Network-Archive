@@ -102,9 +102,8 @@ impl SafeWriter {
             let temp_path = self
                 .temp_path
                 .as_deref()
-                .expect("persist called on already-persisted SafeWriter")
-                .to_path_buf();
-            rename_no_overwrite(&temp_path, &self.final_path)?;
+                .expect("persist called on already-persisted SafeWriter");
+            rename_no_overwrite(temp_path, &self.final_path)?;
             self.temp_path = None;
             return Ok(());
         }
