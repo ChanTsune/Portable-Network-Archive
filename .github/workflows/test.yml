@@ -41,6 +41,7 @@ jobs:
           - macos-latest
 #          - freebsd-latest # self-hosted
         rust:
+          - '1.95' # msrv
           - stable
           - beta
           - nightly
@@ -282,71 +283,3 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           RUST_BACKTRACE: 1
-
-  msrv:
-    name: MSRV
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-latest
-        crate:
-          - libpna
-          - pna
-          - portable-network-archive
-        include:
-          - crate: libpna
-            rust: '1.95'
-          - crate: pna
-            rust: '1.95'
-          - crate: portable-network-archive
-            rust: '1.95'
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: git autocrlf false
-        if: startsWith(matrix.os, 'windows')
-        run: |
-          git config --global core.autocrlf false
-          git config --global core.eol lf
-      - name: install dependencies
-        if: startsWith(matrix.os, 'ubuntu')
-        run: |
-          sudo apt update
-          sudo apt install -y libacl1-dev
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: install_rust
-        uses: $/.github/actions/setup-rust
-        with:
-          channel: ${{ matrix.rust }}
-      - name: Install cargo-hack from crates.io
-        uses: baptiste0928/cargo-install@8195d4f734a149db85385bb4102b42efcd373759 # v3.5.0
-        with:
-          crate: cargo-hack
-          cache-key: ${{ matrix.os }}
-      - name: Restore rust build cache
-        id: restore-rust-build-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            target/*
-            !target/tmp
-          key: "${{ matrix.os }}-${{ steps.install_rust.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}"
-          restore-keys: "${{ matrix.os }}-${{ steps.install_rust.outputs.version }}"
-      - name: run test
-        run: |
-          cargo hack test --locked --release --feature-powerset --exclude-features wasm -p "$CRATE" -- --test-threads=1
-        env:
-          CRATE: ${{ matrix.crate }}
-          RUST_BACKTRACE: 1
-          PNA_TEST_REQUIRE: birthtime,mtime_nanos,xattr,nodump,chmod,setuid,unprivileged
-      - name: Save rust build cache
-        if: github.ref_name == github.event.repository.default_branch && steps.restore-rust-build-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            target/*
-            !target/tmp
-          key: "${{ steps.restore-rust-build-cache.outputs.cache-primary-key }}"
