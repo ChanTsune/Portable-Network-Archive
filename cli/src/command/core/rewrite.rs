@@ -1,11 +1,15 @@
 use super::{
-    RewriteDestination, SplitArchiveReader, StagedArchive, TransformContext,
+    ArchiveEntrySource, RewriteDestination, SplitArchiveReader, StagedArchive, TransformContext,
     TransformStrategyKeepSolid, TransformStrategyUnSolid, Umask, collect_split_archives,
     transform_entries,
 };
 use crate::{cli::SolidEntriesTransformStrategy, utils::GlobPatterns};
 use pna::{Archive, KdfCostLimits, NormalEntry};
-use std::{borrow::Cow, io, path::Path};
+use std::{
+    borrow::Cow,
+    io::{self, Write},
+    path::Path,
+};
 
 /// The per-entry step of a command that rewrites an archive.
 ///
@@ -37,26 +41,14 @@ pub(crate) fn execute_archive_transform(
 ) -> anyhow::Result<()> {
     let mut source = SplitArchiveReader::new(collect_split_archives(archive)?)?;
     let mut staged = StagedArchive::new(destination.path, umask, destination.overwrite)?;
-    let context = TransformContext::new(password, limits);
-    let mut output = Archive::write_header(staged.as_file_mut())?;
-    match strategy {
-        SolidEntriesTransformStrategy::UnSolid => transform_entries(
-            &mut source,
-            &mut output,
-            &context,
-            #[hooq::skip_all]
-            |entry| transform.transform(entry?),
-            TransformStrategyUnSolid,
-        ),
-        SolidEntriesTransformStrategy::KeepSolid => transform_entries(
-            &mut source,
-            &mut output,
-            &context,
-            #[hooq::skip_all]
-            |entry| transform.transform(entry?),
-            TransformStrategyKeepSolid,
-        ),
-    }?;
+    let output = transform_archive(
+        &mut source,
+        staged.as_file_mut(),
+        password,
+        limits,
+        strategy,
+        &mut transform,
+    )?;
     output.finalize()?;
     drop(source);
     if let Some(patterns) = transform.patterns() {
@@ -64,6 +56,38 @@ pub(crate) fn execute_archive_transform(
     }
     staged.commit()?;
     Ok(())
+}
+
+#[hooq::hooq(anyhow)]
+fn transform_archive<W: Write>(
+    source: &mut impl ArchiveEntrySource,
+    writer: W,
+    password: Option<&[u8]>,
+    limits: KdfCostLimits,
+    strategy: SolidEntriesTransformStrategy,
+    transform: &mut impl EntryTransform,
+) -> anyhow::Result<Archive<W>> {
+    let context = TransformContext::new(password, limits);
+    let mut output = Archive::write_header(writer)?;
+    match strategy {
+        SolidEntriesTransformStrategy::UnSolid => transform_entries(
+            source,
+            &mut output,
+            &context,
+            #[hooq::skip_all]
+            |entry| transform.transform(entry?),
+            TransformStrategyUnSolid,
+        ),
+        SolidEntriesTransformStrategy::KeepSolid => transform_entries(
+            source,
+            &mut output,
+            &context,
+            #[hooq::skip_all]
+            |entry| transform.transform(entry?),
+            TransformStrategyKeepSolid,
+        ),
+    }?;
+    Ok(output)
 }
 
 #[cfg(test)]
