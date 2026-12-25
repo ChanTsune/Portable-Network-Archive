@@ -235,8 +235,8 @@ impl ExtendedAttribute {
             .split_at_checked(len)
             .ok_or(io::ErrorKind::UnexpectedEof)?;
         let name = str::from_utf8(name).map_err(|_| io::ErrorKind::InvalidData)?;
-        let name = XattrName::new(name.to_owned())
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let name =
+            XattrName::new(name).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
         let (len, value) = value
             .split_first_chunk::<{ mem::size_of::<u32>() }>()
@@ -246,8 +246,8 @@ impl ExtendedAttribute {
             .split_at_checked(len)
             .ok_or(io::ErrorKind::UnexpectedEof)?;
         let flags = trailing.first().copied().unwrap_or_default();
-        let value = XattrValue::new(value.to_vec())
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let value =
+            XattrValue::new(value).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         Ok(Self { name, value, flags })
     }
 
