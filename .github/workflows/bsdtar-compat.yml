@@ -15,10 +15,11 @@ on:
       - 'xtask/Cargo.toml'
       - 'Cargo.lock'
       - 'Cargo.toml'
+      - '.cargo/config.toml'
+      - 'rust-toolchain.toml'
       - '.github/workflows/bsdtar-compat.yml'
       - '.github/scripts/jsonify-bsdtar-output.py'
       - '.github/scripts/bsdtar-xfail-baseline.json'
-      - '.github/scripts/test_jsonify_bsdtar_output.py'
   pull_request:
     branches: ["**"]
     paths:
@@ -32,10 +33,11 @@ on:
       - 'xtask/Cargo.toml'
       - 'Cargo.lock'
       - 'Cargo.toml'
+      - '.cargo/config.toml'
+      - 'rust-toolchain.toml'
       - '.github/workflows/bsdtar-compat.yml'
       - '.github/scripts/jsonify-bsdtar-output.py'
       - '.github/scripts/bsdtar-xfail-baseline.json'
-      - '.github/scripts/test_jsonify_bsdtar_output.py'
 
 env:
   LIBARCHIVE_REF: v3.8.5
