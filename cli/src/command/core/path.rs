@@ -189,11 +189,11 @@ fn strip_components(path: &Path, count: Option<usize>) -> Option<Cow<'_, Path>> 
     if count == 0 {
         return Some(Cow::Borrowed(path));
     }
-    let components = path.components();
-    if components.clone().count() <= count {
-        return None;
-    }
-    Some(Cow::from(PathBuf::from_iter(components.skip(count))))
+    let mut rest = path.components().skip(count);
+    let first = rest.next()?;
+    Some(Cow::from(PathBuf::from_iter(
+        std::iter::once(first).chain(rest),
+    )))
 }
 
 /// CLI-side sanitization that retains `CurDir` (`.`) and `ParentDir` (`..`)
