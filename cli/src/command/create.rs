@@ -628,7 +628,7 @@ where
             }
             writer.add_entry(entry)
         })?;
-        writer.finalize()?;
+        writer.finalize()?.flush()?;
     } else {
         let mut writer = Archive::write_header(buffered)?;
         drain_entry_results(rx, |entry| {
@@ -637,7 +637,7 @@ where
             }
             writer.add_entry(entry)
         })?;
-        writer.finalize()?;
+        writer.finalize()?.flush()?;
     }
     Ok(())
 }

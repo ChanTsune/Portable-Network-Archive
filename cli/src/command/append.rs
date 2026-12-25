@@ -540,7 +540,7 @@ pub(crate) fn run_append_archive(
         }
         archive.add_entry(entry)
     })?;
-    archive.finalize()?;
+    archive.finalize()?.flush()?;
     Ok(())
 }
 
