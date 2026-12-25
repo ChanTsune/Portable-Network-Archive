@@ -186,20 +186,13 @@ pub fn set_facl<P: AsRef<Path>>(path: P, acl: Acl, follow_links: bool) -> io::Re
             std::fs::symlink_metadata(path)?
         };
 
-        acl_entries = acl_entries
-            .into_iter()
-            .map(|mut it| {
-                if it.kind == exacl::AclEntryKind::User && it.name.is_empty() {
-                    it.name = meta.uid().to_string();
-                    it
-                } else if it.kind == exacl::AclEntryKind::Group && it.name.is_empty() {
-                    it.name = meta.gid().to_string();
-                    it
-                } else {
-                    it
-                }
-            })
-            .collect();
+        for it in &mut acl_entries {
+            if it.kind == exacl::AclEntryKind::User && it.name.is_empty() {
+                it.name = meta.uid().to_string();
+            } else if it.kind == exacl::AclEntryKind::Group && it.name.is_empty() {
+                it.name = meta.gid().to_string();
+            }
+        }
     }
     #[cfg(target_os = "linux")]
     let needs_posix_entries = true;
