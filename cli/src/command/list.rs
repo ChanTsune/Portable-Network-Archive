@@ -808,19 +808,20 @@ fn print_entries<'a>(
 fn print_formatted_entries(
     entries: Vec<TableRow>,
     options: &ListOptions,
-    out: impl Write,
+    mut out: impl Write,
 ) -> anyhow::Result<()> {
     match options.format {
-        Some(Format::Line) => simple_list_entries_to(entries, options, out)?,
-        Some(Format::JsonL) => json_line_entries_to(entries, options, out)?,
-        Some(Format::Table) => detail_list_entries_to(entries, options, out)?,
-        Some(Format::Tree) => tree_entries_to(entries, options, out)?,
-        Some(Format::BsdTar) => bsd_tar_list_entries_to(entries, options, out)?,
-        Some(Format::Csv) => csv_entries_to(entries, options, out)?,
-        Some(Format::Tsv) => tsv_entries_to(entries, options, out)?,
-        None if options.long => detail_list_entries_to(entries, options, out)?,
-        None => simple_list_entries_to(entries, options, out)?,
+        Some(Format::Line) => simple_list_entries_to(entries, options, &mut out)?,
+        Some(Format::JsonL) => json_line_entries_to(entries, options, &mut out)?,
+        Some(Format::Table) => detail_list_entries_to(entries, options, &mut out)?,
+        Some(Format::Tree) => tree_entries_to(entries, options, &mut out)?,
+        Some(Format::BsdTar) => bsd_tar_list_entries_to(entries, options, &mut out)?,
+        Some(Format::Csv) => csv_entries_to(entries, options, &mut out)?,
+        Some(Format::Tsv) => tsv_entries_to(entries, options, &mut out)?,
+        None if options.long => detail_list_entries_to(entries, options, &mut out)?,
+        None => simple_list_entries_to(entries, options, &mut out)?,
     };
+    out.flush()?;
     Ok(())
 }
 
