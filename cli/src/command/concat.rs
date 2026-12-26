@@ -33,7 +33,7 @@ pub(crate) struct ConcatCommand {
         help = "Output archive file path",
         value_hint = ValueHint::FilePath
     )]
-    output: Option<PathBuf>,
+    output: PathBuf,
 }
 
 impl Command for ConcatCommand {
@@ -45,19 +45,8 @@ impl Command for ConcatCommand {
 
 #[hooq::hooq(anyhow)]
 fn concat_entry(args: ConcatCommand, umask: Umask) -> anyhow::Result<()> {
-    let (archive, archives) = match args.output {
-        Some(output) => (output, args.files),
-        None => {
-            let mut files = args.files;
-            let archive = files.remove(0);
-            log::warn!(
-                "using the first input '{}' as the output destination is deprecated; specify the destination explicitly with --output",
-                archive.display()
-            );
-            (archive, files)
-        }
-    };
-    for item in &archives {
+    let archive = args.output;
+    for item in &args.files {
         if !pna::fs::is_pna(item)? {
             anyhow::bail!("{} is not a pna file", item.display());
         }
@@ -69,7 +58,7 @@ fn concat_entry(args: ConcatCommand, umask: Umask) -> anyhow::Result<()> {
         .with_context(|| format!("failed to create `{}`", PathWithCwd::new(&archive)))?;
     let mut archive = Archive::write_header(staged.as_file_mut())?;
 
-    for item in &archives {
+    for item in &args.files {
         let archives = collect_split_archives(item)?;
         #[cfg(feature = "memmap")]
         {
