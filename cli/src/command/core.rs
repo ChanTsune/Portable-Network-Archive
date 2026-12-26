@@ -1525,20 +1525,32 @@ where
 {
     run_read_entries_readers_stoppable(
         archive_provider,
-        |entry| match entry? {
-            ReadEntry::Solid(solid) => {
-                for n in solid.entries(read_options)? {
-                    match processor(n)? {
-                        ProcessAction::Continue => {}
-                        ProcessAction::Stop => return Ok(ProcessAction::Stop),
-                    }
-                }
-                Ok(ProcessAction::Continue)
-            }
-            ReadEntry::Normal(regular) => processor(Ok(regular)),
-        },
+        |entry| process_read_entry(entry, read_options, &mut processor),
         allow_concatenated_archives,
     )
+}
+
+fn process_read_entry<T>(
+    entry: io::Result<ReadEntry<T>>,
+    read_options: &ReadOptions,
+    processor: &mut impl FnMut(io::Result<NormalEntry<T>>) -> io::Result<ProcessAction>,
+) -> io::Result<ProcessAction>
+where
+    T: AsRef<[u8]>,
+    NormalEntry<T>: From<NormalEntry>,
+{
+    match entry? {
+        ReadEntry::Solid(solid) => {
+            for entry in solid.entries(read_options)? {
+                match processor(entry.map(Into::into))? {
+                    ProcessAction::Continue => {}
+                    ProcessAction::Stop => return Ok(ProcessAction::Stop),
+                }
+            }
+            Ok(ProcessAction::Continue)
+        }
+        ReadEntry::Normal(entry) => processor(Ok(entry)),
+    }
 }
 
 #[cfg(feature = "memmap")]
@@ -1654,18 +1666,7 @@ where
 {
     run_read_entries_bytes_stoppable(
         archives,
-        |entry| match entry? {
-            ReadEntry::Solid(s) => {
-                for n in s.entries(read_options)? {
-                    match processor(n.map(Into::into))? {
-                        ProcessAction::Continue => {}
-                        ProcessAction::Stop => return Ok(ProcessAction::Stop),
-                    }
-                }
-                Ok(ProcessAction::Continue)
-            }
-            ReadEntry::Normal(r) => processor(Ok(r)),
-        },
+        |entry| process_read_entry(entry, read_options, &mut processor),
         false,
     )
 }
