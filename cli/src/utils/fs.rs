@@ -19,16 +19,10 @@ use std::{
 /// On Unix, reads the umask via the `umask(0); umask(mode)` pattern.
 /// On non-Unix platforms, returns a default of 0o022.
 ///
-/// # Restricted Usage
-///
-/// This function should **only** be called from [`GlobalContext::new()`](crate::cli::GlobalContext::new).
-/// All other code should use `ctx.umask()` to access the cached value.
-///
 /// # Thread Safety
 ///
-/// There is a brief race window between `umask(0)` and `umask(mode)` where
-/// files created by other threads would use umask 0. This is why `GlobalContext`
-/// must be constructed before spawning any threads.
+/// Other threads can create files or spawn children with umask 0 between
+/// the two calls. Read it during initialization, then use `ctx.umask()`.
 pub(crate) fn current_umask() -> u16 {
     #[cfg(unix)]
     {

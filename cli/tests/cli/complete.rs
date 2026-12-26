@@ -6,6 +6,7 @@
 //! supported shell argument is accepted and completion generation exits
 //! successfully.
 
+use crate::utils::setup;
 use assert_cmd::cargo::cargo_bin_cmd;
 
 /// Precondition: None.
@@ -13,6 +14,7 @@ use assert_cmd::cargo::cargo_bin_cmd;
 /// Expectation: Command exits successfully with exit code 0.
 #[test]
 fn complete_bash_exits_successfully() {
+    setup();
     let mut cmd = cargo_bin_cmd!("pna");
     cmd.args(["complete", "bash"]).assert().success();
 }
@@ -22,6 +24,7 @@ fn complete_bash_exits_successfully() {
 /// Expectation: Command exits successfully with exit code 0.
 #[test]
 fn complete_zsh_exits_successfully() {
+    setup();
     let mut cmd = cargo_bin_cmd!("pna");
     cmd.args(["complete", "zsh"]).assert().success();
 }
@@ -31,6 +34,7 @@ fn complete_zsh_exits_successfully() {
 /// Expectation: Command exits successfully with exit code 0.
 #[test]
 fn complete_fish_exits_successfully() {
+    setup();
     let mut cmd = cargo_bin_cmd!("pna");
     cmd.args(["complete", "fish"]).assert().success();
 }
@@ -40,6 +44,7 @@ fn complete_fish_exits_successfully() {
 /// Expectation: Command exits successfully with exit code 0.
 #[test]
 fn complete_powershell_exits_successfully() {
+    setup();
     let mut cmd = cargo_bin_cmd!("pna");
     cmd.args(["complete", "powershell"]).assert().success();
 }

@@ -73,8 +73,12 @@ pub fn extract_in<T: rust_embed::Embed>(item: &str, into: impl AsRef<Path>) -> i
 }
 
 pub fn setup() {
-    fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).expect("Failed to create working dir");
-    std::env::set_current_dir(env!("CARGO_TARGET_TMPDIR")).expect("Failed to set current dir");
+    static SETUP: std::sync::Once = std::sync::Once::new();
+    SETUP.call_once(|| {
+        portable_network_archive::cli::Cli::cache_umask();
+        fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).expect("Failed to create working dir");
+        std::env::set_current_dir(env!("CARGO_TARGET_TMPDIR")).expect("Failed to set current dir");
+    });
 }
 
 /// Environment variable listing capabilities (comma-separated); a listed
