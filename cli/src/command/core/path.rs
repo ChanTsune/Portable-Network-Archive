@@ -427,14 +427,20 @@ mod tests {
 
     #[test]
     fn strip_path_relative() {
-        assert_eq!(strip_components("a/b/c", Some(1)).unwrap(), "b/c");
+        assert_eq!(
+            Utf8Path::new(&strip_components("a/b/c", Some(1)).unwrap()),
+            Utf8Path::new("b/c")
+        );
         assert_eq!(strip_components("a/b/c", Some(2)).unwrap(), "c");
         assert!(strip_components("a/b", Some(3)).is_none());
     }
 
     #[test]
     fn strip_path_parent_dir_components() {
-        assert_eq!(strip_components("../a/b", Some(1)).unwrap(), "a/b");
+        assert_eq!(
+            Utf8Path::new(&strip_components("../a/b", Some(1)).unwrap()),
+            Utf8Path::new("a/b")
+        );
         assert_eq!(strip_components("../a/b", Some(2)).unwrap(), "b");
         assert!(strip_components("../a/b", Some(3)).is_none());
     }
