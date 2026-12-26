@@ -86,18 +86,27 @@ pub(crate) struct SetAclCommand {
     archive: ArchiveFileArgs,
     #[command(flatten)]
     files: FileOperands,
-    #[arg(long, help = "Set the ACL on the specified file.")]
+    #[arg(
+        long,
+        value_name = "ENTRIES",
+        value_parser = AclEntries::updates,
+        help = "Replace the ACL with comma-separated entries (e.g. 'u::rwx,g::r-x,o::---'). Separate permissions with '|'"
+    )]
     set: Option<AclEntries>,
     #[arg(
         short = 'm',
         long,
-        help = "Modify the ACL on the specified file. New entries will be added, and existing entries will be modified according to the entries argument."
+        value_name = "ENTRIES",
+        value_parser = AclEntries::updates,
+        help = "Add or modify comma-separated ACL entries. Separate permissions with '|'"
     )]
     modify: Option<AclEntries>,
     #[arg(
         short = 'x',
         long,
-        help = "Remove the ACL entries specified there from the access or default ACLs of the specified files."
+        value_name = "ENTRIES",
+        value_parser = AclEntries::removals,
+        help = "Remove comma-separated ACL entries without permissions (e.g. 'u:alice,g:staff')"
     )]
     remove: Option<AclEntries>,
     #[arg(
@@ -108,7 +117,7 @@ pub(crate) struct SetAclCommand {
     platform: AcePlatform,
     #[arg(
         long,
-        help = "Restore from a file a permission backup created by `pna acl get *` or similar. All permissions of a complete directory subtree are restored using this mechanism",
+        help = "Restore an ACL dump from a file. Use one entry per line and '|' between permissions or flags",
         value_hint = ValueHint::FilePath
     )]
     restore: Option<PathBuf>,
@@ -146,14 +155,53 @@ impl Command for SetAclCommand {
 }
 
 #[derive(Clone, Eq, PartialEq, Hash, Debug)]
-pub(crate) struct AclEntries {
+struct AclEntries(Vec<AclEntry>);
+
+impl FromStr for AclEntries {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        s.split(',')
+            .map(|entry| {
+                if entry.is_empty() {
+                    return Err("empty ACL entry".into());
+                }
+                entry.parse()
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Self)
+    }
+}
+
+impl AclEntries {
+    fn updates(s: &str) -> Result<Self, String> {
+        let entries = Self::from_str(s)?;
+        if entries.0.iter().any(|entry| entry.permissions.is_none()) {
+            return Err(
+                "each ACL entry requires permissions. Use '|' between permissions and ',' between entries".into(),
+            );
+        }
+        Ok(entries)
+    }
+
+    fn removals(s: &str) -> Result<Self, String> {
+        let entries = Self::from_str(s)?;
+        if entries.0.iter().any(|entry| entry.permissions.is_some()) {
+            return Err("omit permissions when removing ACL entries".into());
+        }
+        Ok(entries)
+    }
+}
+
+#[derive(Clone, Eq, PartialEq, Hash, Debug)]
+struct AclEntry {
     default: bool,
     allow: Option<bool>,
     owner: OwnerType,
     permissions: Option<Vec<String>>,
 }
 
-impl AclEntries {
+impl AclEntry {
     fn is_match(&self, ace: &Ace) -> bool {
         if self.default != ace.flags.contains(Flag::DEFAULT) {
             return false;
@@ -195,7 +243,7 @@ impl AclEntries {
     }
 }
 
-impl FromStr for AclEntries {
+impl FromStr for AclEntry {
     type Err = String;
 
     /// `"[d[efault]:] [u[ser]:]uid [:(allow|deny)] [:perms]"`
@@ -228,8 +276,9 @@ impl FromStr for AclEntries {
         fn kw_mask(s: &str) -> nom::IResult<&str, (char, Option<&str>)> {
             (char('m'), opt(tag("ask"))).parse(s)
         }
-        let rwx_regex =
-            Regex::from_str("^([\\-r]?)([\\-w]?)([\\-x]?)$").expect("invalid 'rwx' regex");
+        static RWX: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+            Regex::from_str("^([\\-r]?)([\\-w]?)([\\-x]?)$").expect("invalid 'rwx' regex")
+        });
         let (p, v) = map(
             (
                 opt(map((kw_default, char(':')), |_| true)),
@@ -271,10 +320,11 @@ impl FromStr for AclEntries {
                         if c.is_empty() {
                             Vec::new()
                         } else {
-                            let separator = if c.contains(',') { ',' } else { '|' };
-                            c.split(separator)
+                            c.split('|')
                                 .flat_map(|it| {
-                                    if let Some(cap) = rwx_regex.captures(it) {
+                                    if !it.is_empty()
+                                        && let Some(cap) = RWX.captures(it)
+                                    {
                                         cap.iter()
                                             .skip(1)
                                             .flatten()
@@ -290,7 +340,7 @@ impl FromStr for AclEntries {
                     },
                 )),
             ),
-            |(d, owner, allow, permissions)| AclEntries {
+            |(d, owner, allow, permissions)| AclEntry {
                 default: d.unwrap_or_default(),
                 allow,
                 owner,
@@ -558,12 +608,10 @@ fn transform_acl(
     let acl = acls.entry(platform.clone()).or_default();
 
     if let Some(set) = set {
-        let ace = set.to_ace();
-        log::debug!("Setting ace {ace}");
         acl.clear();
-        acl.push(ace);
+        acl.extend(set.0.iter().map(AclEntry::to_ace));
     }
-    if let Some(modify) = modify {
+    for modify in modify.into_iter().flat_map(|entries| &entries.0) {
         let ace = modify.to_ace();
         let item = acl.iter_mut().find(|it| modify.is_match(it));
         if let Some(item) = item {
@@ -575,8 +623,7 @@ fn transform_acl(
         }
     }
     if let Some(remove) = remove {
-        log::debug!("Removing ace {}", remove.to_ace());
-        acl.retain(|it| !remove.is_match(it));
+        acl.retain(|ace| !remove.0.iter().any(|entry| entry.is_match(ace)));
     }
     acls
 }
@@ -630,7 +677,7 @@ fn parse_acl_dump(reader: impl io::BufRead) -> io::Result<HashMap<String, DumpAc
                         "ACL dump contains conflicting representations",
                     ));
                 }
-                legacy::check_legacy_ace(line.as_bytes())?;
+                legacy::check_dump_ace(&line)?;
                 empty_group = false;
                 let ace = Ace::from_str(&line).map_err(io::Error::other)?;
                 dst.legacy
@@ -653,8 +700,8 @@ mod tests {
     #[test]
     fn parse_acl_user() {
         assert_eq!(
-            AclEntries::from_str("uname").unwrap(),
-            AclEntries {
+            AclEntry::from_str("uname").unwrap(),
+            AclEntry {
                 default: false,
                 allow: None,
                 owner: OwnerType::User(Identifier("uname".into())),
@@ -662,8 +709,8 @@ mod tests {
             }
         );
         assert_eq!(
-            AclEntries::from_str("user:").unwrap(),
-            AclEntries {
+            AclEntry::from_str("user:").unwrap(),
+            AclEntry {
                 default: false,
                 allow: None,
                 owner: OwnerType::Owner,
@@ -671,8 +718,8 @@ mod tests {
             }
         );
         assert_eq!(
-            AclEntries::from_str("uname:").unwrap(),
-            AclEntries {
+            AclEntry::from_str("uname:").unwrap(),
+            AclEntry {
                 default: false,
                 allow: None,
                 owner: OwnerType::User(Identifier("uname".into())),
@@ -684,8 +731,8 @@ mod tests {
     #[test]
     fn parse_acl_group() {
         assert_eq!(
-            AclEntries::from_str("g:").unwrap(),
-            AclEntries {
+            AclEntry::from_str("g:").unwrap(),
+            AclEntry {
                 default: false,
                 allow: None,
                 owner: OwnerType::OwnerGroup,
@@ -693,8 +740,8 @@ mod tests {
             }
         );
         assert_eq!(
-            AclEntries::from_str("group:gname").unwrap(),
-            AclEntries {
+            AclEntry::from_str("group:gname").unwrap(),
+            AclEntry {
                 default: false,
                 allow: None,
                 owner: OwnerType::Group(Identifier("gname".into())),
@@ -702,8 +749,8 @@ mod tests {
             }
         );
         assert_eq!(
-            AclEntries::from_str("g::").unwrap(),
-            AclEntries {
+            AclEntry::from_str("g::").unwrap(),
+            AclEntry {
                 default: false,
                 allow: None,
                 owner: OwnerType::OwnerGroup,
@@ -711,8 +758,8 @@ mod tests {
             }
         );
         assert_eq!(
-            AclEntries::from_str("group:gname:").unwrap(),
-            AclEntries {
+            AclEntry::from_str("group:gname:").unwrap(),
+            AclEntry {
                 default: false,
                 allow: None,
                 owner: OwnerType::Group(Identifier("gname".into())),
@@ -724,8 +771,8 @@ mod tests {
     #[test]
     fn parse_acl_mask() {
         assert_eq!(
-            AclEntries::from_str("m:").unwrap(),
-            AclEntries {
+            AclEntry::from_str("m:").unwrap(),
+            AclEntry {
                 default: false,
                 allow: None,
                 owner: OwnerType::Mask,
@@ -733,8 +780,8 @@ mod tests {
             }
         );
         assert_eq!(
-            AclEntries::from_str("mask:").unwrap(),
-            AclEntries {
+            AclEntry::from_str("mask:").unwrap(),
+            AclEntry {
                 default: false,
                 allow: None,
                 owner: OwnerType::Mask,
@@ -747,8 +794,8 @@ mod tests {
     fn parse_acl_everyone() {
         for source in ["e:", "everyone:"] {
             assert_eq!(
-                AclEntries::from_str(source).unwrap(),
-                AclEntries {
+                AclEntry::from_str(source).unwrap(),
+                AclEntry {
                     default: false,
                     allow: None,
                     owner: OwnerType::Everyone,
@@ -761,8 +808,8 @@ mod tests {
     #[test]
     fn parse_acl_other() {
         assert_eq!(
-            AclEntries::from_str("o:").unwrap(),
-            AclEntries {
+            AclEntry::from_str("o:").unwrap(),
+            AclEntry {
                 default: false,
                 allow: None,
                 owner: OwnerType::Other,
@@ -770,8 +817,8 @@ mod tests {
             }
         );
         assert_eq!(
-            AclEntries::from_str("other:").unwrap(),
-            AclEntries {
+            AclEntry::from_str("other:").unwrap(),
+            AclEntry {
                 default: false,
                 allow: None,
                 owner: OwnerType::Other,
@@ -783,8 +830,8 @@ mod tests {
     #[test]
     fn parse_acl_rwx() {
         assert_eq!(
-            AclEntries::from_str("d:u::rwx").unwrap(),
-            AclEntries {
+            AclEntry::from_str("d:u::rwx").unwrap(),
+            AclEntry {
                 default: true,
                 allow: None,
                 owner: OwnerType::Owner,
@@ -792,8 +839,8 @@ mod tests {
             }
         );
         assert_eq!(
-            AclEntries::from_str("d:u::rw-").unwrap(),
-            AclEntries {
+            AclEntry::from_str("d:u::rw-").unwrap(),
+            AclEntry {
                 default: true,
                 allow: None,
                 owner: OwnerType::Owner,
@@ -801,8 +848,8 @@ mod tests {
             }
         );
         assert_eq!(
-            AclEntries::from_str("d:u::r-x").unwrap(),
-            AclEntries {
+            AclEntry::from_str("d:u::r-x").unwrap(),
+            AclEntry {
                 default: true,
                 allow: None,
                 owner: OwnerType::Owner,
@@ -810,8 +857,8 @@ mod tests {
             }
         );
         assert_eq!(
-            AclEntries::from_str("d:u::-w-").unwrap(),
-            AclEntries {
+            AclEntry::from_str("d:u::-w-").unwrap(),
+            AclEntry {
                 default: true,
                 allow: None,
                 owner: OwnerType::Owner,
@@ -819,8 +866,8 @@ mod tests {
             }
         );
         assert_eq!(
-            AclEntries::from_str("d:u::---").unwrap(),
-            AclEntries {
+            AclEntry::from_str("d:u::---").unwrap(),
+            AclEntry {
                 default: true,
                 allow: None,
                 owner: OwnerType::Owner,

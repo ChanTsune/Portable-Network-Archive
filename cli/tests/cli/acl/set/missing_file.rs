@@ -34,14 +34,17 @@ fn fail_with_missing_file() {
         "-f",
         "acl_set_missing/archive.pna",
         "--set",
-        "u::rwx",
+        "u::rwx,g::r-x,o::---",
         "acl_set_missing/in/raw/empty.txt",
         "acl_set_missing/in/raw/not_found.txt",
     ])
     .unwrap()
     .execute();
 
-    assert!(result.is_err());
+    assert_eq!(
+        result.unwrap_err().root_cause().to_string(),
+        "from previous errors"
+    );
     assert!(
         fs::read("acl_set_missing/archive.pna").unwrap() == before,
         "the archive must be left unchanged"

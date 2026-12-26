@@ -28,7 +28,7 @@ fn acl_set_output() {
         "--platform",
         "freebsd",
         "-m",
-        "u:test:read_data,write_data,x",
+        "u:test:read_data|write_data|x",
     ])
     .unwrap()
     .execute()
@@ -92,7 +92,7 @@ fn acl_set_output_without_overwrite_refuses_to_clobber() {
         "--platform",
         "freebsd",
         "-m",
-        "u:test:read_data,write_data,x",
+        "u:test:read_data|write_data|x",
     ])
     .unwrap()
     .execute()
@@ -126,7 +126,7 @@ fn acl_set_output_with_overwrite_replaces() {
         "--platform",
         "freebsd",
         "-m",
-        "u:test:read_data,write_data,x",
+        "u:test:read_data|write_data|x",
     ])
     .unwrap()
     .execute()

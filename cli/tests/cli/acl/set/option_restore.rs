@@ -3,7 +3,7 @@ use assert_cmd::cargo::cargo_bin_cmd;
 use pna::{Chunk, ChunkType};
 use std::fs;
 
-/// Precondition: A dump uses both the current and legacy spelling of ACL permissions.
+/// Precondition: A POSIX ACL dump uses pipe-separated permissions.
 /// Action: Restore the ACL onto an existing archive entry.
 /// Expectation: Only a public aCLS chunk is written; unrelated entries have no ACL.
 #[test]
@@ -14,7 +14,7 @@ fn acl_set_restores_legacy_text_as_standard_acl() {
     let dump = "restore_acl_text/acl.txt";
     fs::write(
         dump,
-        "# file: raw/text.txt\n# platform: linux\n:u::allow:r,w,x\n:g::allow:r|x\n:o::allow:r\n",
+        "# file: raw/text.txt\n# platform: linux\n:u::allow:r|w|x\n:g::allow:r|x\n:o::allow:r\n",
     )
     .unwrap();
 
@@ -102,7 +102,7 @@ fn acl_set_refuses_multiple_models_without_rewriting() {
     let original = fs::read(path).unwrap();
     fs::write(
         dump,
-        "# file: raw/text.txt\n# platform: linux\n:u::allow:r,w,x\n# platform: freebsd\n:e::allow:read_data\n",
+        "# file: raw/text.txt\n# platform: linux\n:u::allow:r|w|x\n# platform: freebsd\n:e::allow:read_data\n",
     ).unwrap();
     cargo_bin_cmd!("pna")
         .args(["experimental", "acl", "set", "-f", path, "--restore", dump])
@@ -111,7 +111,7 @@ fn acl_set_refuses_multiple_models_without_rewriting() {
     assert_eq!(fs::read(path).unwrap(), original);
 }
 
-/// Precondition: The last block in an ACL dump contains an unknown right or flag.
+/// Precondition: The last block in an ACL dump contains an invalid permission or flag list.
 /// Action: Restore the dump to an existing archive.
 /// Expectation: The entire edit is refused rather than losing the unknown information.
 #[test]
@@ -125,6 +125,8 @@ fn acl_set_refuses_late_unknown_tokens() {
     for line in [
         ":e::allow:read_data|unknown_right",
         "unknown_flag:e::allow:read_data",
+        ":e::allow:read_data,write_data",
+        "file_inherit,directory_inherit:e::allow:read_data",
     ] {
         fs::write(
             &dump,

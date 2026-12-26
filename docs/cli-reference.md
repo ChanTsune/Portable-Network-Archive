@@ -2199,13 +2199,13 @@ Set acl of entries
 ###### **Options:**
 
 * `-f`, `--file <ARCHIVE>` — Archive file path
-* `--set <SET>` — Set the ACL on the specified file.
-* `-m`, `--modify <MODIFY>` — Modify the ACL on the specified file. New entries will be added, and existing entries will be modified according to the entries argument.
-* `-x`, `--remove <REMOVE>` — Remove the ACL entries specified there from the access or default ACLs of the specified files.
+* `--set <ENTRIES>` — Replace the ACL with comma-separated entries (e.g. 'u::rwx,g::r-x,o::---'). Separate permissions with '|'
+* `-m`, `--modify <ENTRIES>` — Add or modify comma-separated ACL entries. Separate permissions with '|'
+* `-x`, `--remove <ENTRIES>` — Remove comma-separated ACL entries without permissions (e.g. 'u:alice,g:staff')
 * `--platform <PLATFORM>` — Target ACL platform
 
   Default value: ``
-* `--restore <RESTORE>` — Restore from a file a permission backup created by `pna acl get *` or similar. All permissions of a complete directory subtree are restored using this mechanism
+* `--restore <RESTORE>` — Restore an ACL dump from a file. Use one entry per line and '|' between permissions or flags
 * `--restore-from-stdin` — Restore a permission backup created by `pna acl get *` or similar from standard input
 
   Default value: `false`

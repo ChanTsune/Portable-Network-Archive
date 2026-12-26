@@ -24,7 +24,8 @@ where
                 group = Some((platform, false));
             }
             crate::chunk::faCe => {
-                check_legacy_ace(chunk.data())?;
+                let text = str::from_utf8(chunk.data()).map_err(io::Error::other)?;
+                check_ace(text, |field| if field.contains(',') { ',' } else { '|' })?;
                 let ace = AceWithPlatform::try_from(chunk.data()).map_err(io::Error::other)?;
                 if let Some((platform, seen)) = &mut group
                     && ace.platform.as_ref().is_none_or(|p| p == platform)
@@ -58,12 +59,14 @@ pub(crate) fn is_legacy(ty: ChunkType) -> bool {
     matches!(ty, crate::chunk::faCl | crate::chunk::faCe)
 }
 
-pub(crate) fn check_legacy_ace(data: &[u8]) -> io::Result<()> {
-    let s = str::from_utf8(data).map_err(io::Error::other)?;
+pub(crate) fn check_dump_ace(s: &str) -> io::Result<()> {
+    check_ace(s, |_| '|')
+}
+
+fn check_ace(s: &str, separator: impl Fn(&str) -> char) -> io::Result<()> {
     let mut fields = s.rsplit(':');
     let permissions = fields.next().unwrap_or_default();
     let flags = fields.nth(3).ok_or_else(|| refused("invalid legacy ACE"))?;
-    let separator = |s: &str| if s.contains(',') { ',' } else { '|' };
     if permissions.split(separator(permissions)).any(|token| {
         !token.is_empty()
             && !Permission::PERMISSION_NAME_MAP
@@ -90,7 +93,7 @@ pub(crate) fn encode(acls: Acls) -> io::Result<Option<AclChunk>> {
         return Ok(None);
     };
     let (format, payload) = match platform {
-        AcePlatform::General | AcePlatform::Linux => (POSIX1E, posix(&aces)?.encode()?),
+        AcePlatform::General | AcePlatform::Linux => (POSIX1E, posix(&aces)?),
         AcePlatform::FreeBSD => {
             let posix_evidence = aces.iter().any(|ace| {
                 ace.flags.contains(Flag::DEFAULT)
@@ -108,7 +111,7 @@ pub(crate) fn encode(acls: Acls) -> io::Result<Option<AclChunk>> {
                         .is_empty()
             });
             match (posix_evidence, nfs_evidence) {
-                (true, false) => (POSIX1E, posix(&aces)?.encode()?),
+                (true, false) => (POSIX1E, posix(&aces)?),
                 (false, true) => (NFS4, nfs(&aces)?),
                 _ => return Err(refused("cannot determine one legacy FreeBSD ACL model")),
             }
@@ -148,7 +151,7 @@ pub(crate) fn equivalent(legacy: &AclChunk, current: &AclChunk) -> io::Result<bo
         }))
 }
 
-fn posix(aces: &[Ace]) -> io::Result<PosixAcl> {
+fn posix(aces: &[Ace]) -> io::Result<Vec<u8>> {
     let mut acl = PosixAcl::default();
     for ace in aces {
         if !ace.allow
@@ -185,7 +188,12 @@ fn posix(aces: &[Ace]) -> io::Result<PosixAcl> {
             name: Vec::new(),
         });
     }
-    Ok(acl)
+    acl.encode().map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("{e}. Each nonempty POSIX ACL requires exactly one u::, g:: and o:: entry"),
+        )
+    })
 }
 
 const NFS_RIGHTS: [(Permission, u32); 14] = [
