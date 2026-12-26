@@ -134,11 +134,7 @@ fn transform_entry<T>(entry: NormalEntry<T>, owner: &Ownership) -> NormalEntry<T
             user.name().unwrap_or_default().into(),
             sid.clone(),
         ),
-        None => (
-            own.uid,
-            own.uname.clone().unwrap_or_default(),
-            own.user_sid.clone(),
-        ),
+        None => (own.uid, own.uname.unwrap_or_default(), own.user_sid),
     };
     let (gid, gname, group_sid): (Option<u64>, String, Option<String>) = match owner.group.as_ref()
     {
@@ -152,11 +148,7 @@ fn transform_entry<T>(entry: NormalEntry<T>, owner: &Ownership) -> NormalEntry<T
             group.name().unwrap_or_default().into(),
             sid.clone(),
         ),
-        None => (
-            own.gid,
-            own.gname.clone().unwrap_or_default(),
-            own.group_sid.clone(),
-        ),
+        None => (own.gid, own.gname.unwrap_or_default(), own.group_sid),
     };
     let metadata = metadata
         .with_owner_uid(uid.map(pna::OwnerUid::from))
