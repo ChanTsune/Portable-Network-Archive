@@ -5,17 +5,14 @@ use typed_path::{Utf8WindowsComponent, Utf8WindowsPath};
 
 use crate::command::core::PathTransformers;
 
-/// Centralized path transformation editor, similar to libarchive's `edit_pathname`.
-///
-/// Applies transformations in the following order (matching bsdtar behavior):
-/// 1. Apply substitutions/transforms (`-s` or `--transform`)
-/// 2. Strip leading path components (`--strip-components`)
+/// Applies substitutions before `--strip-components`, as in bsdtar.
+/// Entry names and hardlink targets that become empty are skipped.
 #[derive(Clone, Debug)]
 pub(crate) struct PathnameEditor {
     strip_components: Option<usize>,
     transformers: Option<PathTransformers>,
     absolute_paths: bool,
-    /// When true, keep `Utf8Component::CurDir` (`.`) during sanitization (bsdtar-compat).
+    /// Keep a leading `.` in bsdtar mode.
     preserve_curdir: bool,
 }
 
@@ -35,120 +32,70 @@ impl PathnameEditor {
         }
     }
 
-    /// Edit the pathname for a regular archive entry.
-    ///
-    /// Returns `None` (skip the entry) when the path becomes empty after
-    /// transformation or after stripping.
-    ///
-    /// The path is converted to UTF-8 lossily once at this boundary; the
-    /// whole editing pipeline then operates on UTF-8 strings, matching the
-    /// representation of [`EntryName`] and of the substitution rules.
     pub(crate) fn edit_entry_name(&self, path: &Path) -> Option<EntryName> {
-        self.edit_entry_name_inner(path.to_string_lossy())
+        self.edit_entry_name_str(&path.to_string_lossy())
     }
 
-    /// Edit an entry name that is already UTF-8, e.g. a stored archive name.
-    ///
-    /// Same contract as [`Self::edit_entry_name`], without the lossy
-    /// conversion at the boundary.
     pub(crate) fn edit_entry_name_str(&self, path: &str) -> Option<EntryName> {
-        self.edit_entry_name_inner(Cow::Borrowed(path))
-    }
-
-    fn edit_entry_name_inner(&self, path: Cow<'_, str>) -> Option<EntryName> {
-        let stripped = self.transform_and_strip(path, false, false)?;
-        let rewritten = self.rewrite_path_for_extraction(stripped);
-        let sanitized = if self.absolute_paths {
-            EntryName::from_utf8_preserve_root(&rewritten.path)
+        let stripped = self.transform_and_strip(path, false)?;
+        let (path, _) = self.rewrite_path_for_extraction(&stripped);
+        let name = if self.absolute_paths {
+            EntryName::from_utf8_preserve_root(path)
         } else if self.preserve_curdir {
-            sanitize_preserve_curdir(&rewritten.path)
+            sanitize_preserve_curdir(path)
         } else {
-            EntryName::from(rewritten.path.as_ref())
+            EntryName::from(path)
         };
-        self.check_nodotdot(sanitized.as_str(), "skipping")?;
-        Some(sanitized)
+        self.check_nodotdot(name.as_str(), "skipping")?;
+        Some(name)
     }
 
-    /// Edit a hardlink target pathname.
-    ///
-    /// Returns `None` (skip the entry) when the target becomes empty after
-    /// transformation or after stripping.
-    /// The `bool` indicates whether a leading root component was stripped.
     pub(crate) fn edit_hardlink(&self, target: &Path) -> Option<(EntryReference, bool)> {
-        self.edit_hardlink_inner(target.to_string_lossy())
+        self.edit_hardlink_str(&target.to_string_lossy())
     }
 
-    /// Edit a hardlink target that is already UTF-8, e.g. a stored archive
-    /// reference. Same contract as [`Self::edit_hardlink`].
+    /// The flag indicates whether an absolute prefix was removed from the target.
     pub(crate) fn edit_hardlink_str(&self, target: &str) -> Option<(EntryReference, bool)> {
-        self.edit_hardlink_inner(Cow::Borrowed(target))
-    }
-
-    fn edit_hardlink_inner(&self, target: Cow<'_, str>) -> Option<(EntryReference, bool)> {
-        let stripped = self.transform_and_strip(target, false, true)?;
-        let rewritten = self.rewrite_path_for_extraction(stripped);
-        let had_root = rewritten.had_root;
-        let sanitized = if self.absolute_paths {
-            EntryReference::from_utf8_preserve_root(&rewritten.path)
+        let stripped = self.transform_and_strip(target, true)?;
+        let (target, had_root) = self.rewrite_path_for_extraction(&stripped);
+        let reference = if self.absolute_paths {
+            EntryReference::from_utf8_preserve_root(target)
         } else if self.preserve_curdir {
-            sanitize_preserve_curdir_reference(&rewritten.path)
+            sanitize_preserve_curdir_reference(target)
         } else {
-            EntryReference::from(rewritten.path.as_ref())
+            EntryReference::from(target)
         };
-        self.check_nodotdot(sanitized.as_str(), "skipping hardlink")?;
-        Some((sanitized, had_root))
+        self.check_nodotdot(reference.as_str(), "skipping hardlink")?;
+        Some((reference, had_root))
     }
 
-    /// Edit a symlink target path.
-    ///
-    /// Only user-specified substitutions (`-s`) are applied.
-    /// Leading `/` and `--strip-components` are NOT applied, matching bsdtar.
     pub(crate) fn edit_symlink(&self, target: &Path) -> EntryReference {
-        self.edit_symlink_inner(target.to_string_lossy())
+        self.edit_symlink_str(&target.to_string_lossy())
     }
 
-    /// Edit a symlink target that is already UTF-8, e.g. a stored archive
-    /// reference. Same contract as [`Self::edit_symlink`].
+    /// bsdtar applies substitutions to symlink targets without stripping components or roots.
     pub(crate) fn edit_symlink_str(&self, target: &str) -> EntryReference {
-        self.edit_symlink_inner(Cow::Borrowed(target))
-    }
-
-    fn edit_symlink_inner(&self, target: Cow<'_, str>) -> EntryReference {
         let transformed = self.apply_transformers(target, true, false);
         EntryReference::from_utf8_preserve_root(&transformed)
     }
 
     fn apply_transformers<'a>(
         &self,
-        path: Cow<'a, str>,
+        path: &'a str,
         is_symlink: bool,
         is_hardlink: bool,
     ) -> Cow<'a, str> {
         match &self.transformers {
             Some(t) => t.apply(path, is_symlink, is_hardlink),
-            None => path,
+            None => Cow::Borrowed(path),
         }
     }
 
-    /// Apply substitution transforms and strip leading components.
-    ///
-    /// Returns `None` when the path becomes empty after transformation or stripping.
-    fn transform_and_strip<'a>(
-        &self,
-        path: Cow<'a, str>,
-        is_symlink: bool,
-        is_hardlink: bool,
-    ) -> Option<Cow<'a, str>> {
-        let transformed = self.apply_transformers(path, is_symlink, is_hardlink);
-        if is_effectively_empty_path(&transformed, self.preserve_curdir) {
-            return None;
-        }
-        // `strip_components` returns `Cow::Borrowed` only when no stripping
-        // happens (count is `None` or `0`), so the transformed path can be
-        // reused as-is in that case.
-        let stripped = match strip_components(&transformed, self.strip_components)? {
-            Cow::Borrowed(_) => transformed,
-            Cow::Owned(stripped) => Cow::Owned(stripped),
+    fn transform_and_strip<'a>(&self, path: &'a str, is_hardlink: bool) -> Option<Cow<'a, str>> {
+        let transformed = self.apply_transformers(path, false, is_hardlink);
+        let stripped = match self.strip_components {
+            None | Some(0) => transformed,
+            Some(count) => Cow::Owned(strip_components(&transformed, count)?),
         };
         if is_effectively_empty_path(&stripped, self.preserve_curdir) {
             return None;
@@ -156,46 +103,14 @@ impl PathnameEditor {
         Some(stripped)
     }
 
-    /// Rewrite the path by stripping Windows-style absolute prefixes (drive letters,
-    /// UNC/API prefixes) and leading root separators, matching bsdtar's
-    /// `strip_absolute_path()` behavior. When `absolute_paths` is true, the path
-    /// is returned unchanged.
-    #[inline]
-    fn rewrite_path_for_extraction<'a>(&self, path: Cow<'a, str>) -> RewrittenPath<'a> {
+    fn rewrite_path_for_extraction<'a>(&self, path: &'a str) -> (&'a str, bool) {
         if self.absolute_paths {
-            RewrittenPath {
-                path,
-                had_root: false,
-            }
+            (path, false)
         } else {
-            match path {
-                Cow::Borrowed(s) => {
-                    let (stripped, had_root) = strip_absolute_path_bsdtar(s);
-                    RewrittenPath {
-                        path: Cow::Borrowed(stripped),
-                        had_root,
-                    }
-                }
-                Cow::Owned(s) => {
-                    let (stripped, had_root) = strip_absolute_path_bsdtar(&s);
-                    let offset = s.len() - stripped.len();
-                    let mut owned = s;
-                    if offset > 0 {
-                        owned.drain(..offset);
-                    }
-                    RewrittenPath {
-                        path: Cow::Owned(owned),
-                        had_root,
-                    }
-                }
-            }
+            strip_absolute_path_bsdtar(path)
         }
     }
 
-    /// bsdtar-compat: SECURE_NODOTDOT -- reject paths containing `..`.
-    ///
-    /// Returns `None` when the sanitized path is empty or contains `..` in
-    /// preserve_curdir mode without absolute_paths.
     fn check_nodotdot(&self, sanitized: &str, context: &str) -> Option<()> {
         if sanitized.is_empty() {
             return None;
@@ -208,38 +123,13 @@ impl PathnameEditor {
     }
 }
 
-/// `had_root` indicates whether any absolute prefix (root separator, drive
-/// letter, or Windows API prefix) was consumed during rewriting.
-struct RewrittenPath<'a> {
-    path: Cow<'a, str>,
-    had_root: bool,
-}
-
-fn strip_components<'a>(path: &'a str, count: Option<usize>) -> Option<Cow<'a, str>> {
-    let Some(count) = count else {
-        return Some(Cow::Borrowed(path));
-    };
-    if count == 0 {
-        return Some(Cow::Borrowed(path));
-    }
+fn strip_components(path: &str, count: usize) -> Option<String> {
     let mut rest = Utf8Path::new(path).components().skip(count);
     let first = rest.next()?;
-    // Rebuilding through `Utf8PathBuf` keeps the host path joining semantics
-    // (root/prefix handling, separator normalization) of the previous
-    // `PathBuf::from_iter` construction.
-    Some(Cow::Owned(
-        Utf8PathBuf::from_iter(std::iter::once(first).chain(rest)).into_string(),
-    ))
+    Some(Utf8PathBuf::from_iter(std::iter::once(first).chain(rest)).into_string())
 }
 
-/// CLI-side sanitization that retains `CurDir` (`.`) and `ParentDir` (`..`)
-/// while stripping `RootDir` and `Prefix` components via [`Utf8Path::components`].
-///
-/// Absolute path prefix stripping (Windows drive letters, UNC prefixes,
-/// leading `/../` sequences) is handled upstream by [`strip_absolute_path_bsdtar`];
-/// this function handles residual host-path normalization. On Unix,
-/// backslash-containing segments are treated as literal `Normal` components
-/// under host path semantics, which preserves them as-is.
+/// Keep `..` visible to the bsdtar check and preserve literal backslashes on Unix.
 fn sanitize_preserve_curdir_str(s: &str) -> String {
     join_components_forward_slash(Utf8Path::new(s).components().filter(|c| {
         matches!(
@@ -417,32 +307,36 @@ mod tests {
 
     #[test]
     fn strip_path_none_or_zero() {
-        let original = "a/b";
-        match strip_components(original, None).unwrap() {
-            Cow::Borrowed(p) => assert_eq!(p, original),
-            Cow::Owned(_) => panic!("expected borrowed path when count is None"),
-        }
-        assert_eq!(strip_components(original, Some(0)).unwrap(), "a/b");
+        let editor = PathnameEditor::new(None, None, false, false);
+        assert!(matches!(
+            editor.transform_and_strip("a/b", false),
+            Some(Cow::Borrowed("a/b"))
+        ));
+        let editor = PathnameEditor::new(Some(0), None, false, false);
+        assert!(matches!(
+            editor.transform_and_strip("a/b", false),
+            Some(Cow::Borrowed("a/b"))
+        ));
     }
 
     #[test]
     fn strip_path_relative() {
         assert_eq!(
-            Utf8Path::new(&strip_components("a/b/c", Some(1)).unwrap()),
+            Utf8Path::new(&strip_components("a/b/c", 1).unwrap()),
             Utf8Path::new("b/c")
         );
-        assert_eq!(strip_components("a/b/c", Some(2)).unwrap(), "c");
-        assert!(strip_components("a/b", Some(3)).is_none());
+        assert_eq!(strip_components("a/b/c", 2).unwrap(), "c");
+        assert!(strip_components("a/b", 3).is_none());
     }
 
     #[test]
     fn strip_path_parent_dir_components() {
         assert_eq!(
-            Utf8Path::new(&strip_components("../a/b", Some(1)).unwrap()),
+            Utf8Path::new(&strip_components("../a/b", 1).unwrap()),
             Utf8Path::new("a/b")
         );
-        assert_eq!(strip_components("../a/b", Some(2)).unwrap(), "b");
-        assert!(strip_components("../a/b", Some(3)).is_none());
+        assert_eq!(strip_components("../a/b", 2).unwrap(), "b");
+        assert!(strip_components("../a/b", 3).is_none());
     }
 
     #[test]
@@ -468,20 +362,18 @@ mod tests {
 
     #[test]
     fn editor_bsdtar_order_transform_then_strip() {
-        // bsdtar applies substitutions BEFORE strip-components.
-        // Example: path "old/a/b" with transform /old/new/ and strip=1
-        // bsdtar order: "old/a/b" -> transform -> "new/a/b" -> strip 1 -> "a/b"
-        // (wrong order would be: "old/a/b" -> strip 1 -> "a/b" -> transform -> "a/b")
         use crate::command::core::{PathTransformers, re::bsd::SubstitutionRules};
 
-        // Format: /pattern/replacement/flags - first char is the delimiter
-        let rules = SubstitutionRules::new(vec!["/old/new/".parse().unwrap()]);
+        let rules = SubstitutionRules::new(vec!["#^old/#new/sub/#".parse().unwrap()]);
         let transformers = Some(PathTransformers::BsdSubstitutions(rules));
         let editor = PathnameEditor::new(Some(1), transformers, false, false);
 
-        // With bsdtar order: "old/a/b" -> "new/a/b" -> strip 1 -> "a/b"
         let result = editor.edit_entry_name(Path::new("old/a/b")).unwrap();
-        assert_eq!(result.as_str(), "a/b");
+        assert_eq!(result.as_str(), "sub/a/b");
+        assert_eq!(
+            editor.edit_entry_name_str("other/a/b").unwrap().as_str(),
+            "a/b"
+        );
     }
 
     #[test]
@@ -1161,11 +1053,15 @@ mod tests {
     fn rewrite_path_strips_prefix_from_non_utf8_path() {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
-        // b"/\xff/file" — leading '/' + non-UTF-8 byte + "/file"
         let path = Path::new(OsStr::from_bytes(b"/\xff/file"));
         let editor = PathnameEditor::new(None, None, false, true);
         let name = editor.edit_entry_name(path).unwrap();
         assert_eq!(name.as_str(), "\u{fffd}/file");
+        let target = Path::new(OsStr::from_bytes(b"C:/\xff/file"));
+        let (reference, had_root) = editor.edit_hardlink(target).unwrap();
+        assert_eq!(reference.as_str(), "\u{fffd}/file");
+        assert!(had_root);
+        assert_eq!(editor.edit_symlink(target).as_str(), "C:/\u{fffd}/file");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use regex::{Captures, Regex};
+use regex::Regex;
 use std::{borrow::Cow, fmt::Debug, str::FromStr};
 
 #[derive(thiserror::Error, Clone, Debug, PartialEq)]
@@ -14,7 +14,10 @@ pub(crate) enum SubstitutionError {
 }
 
 #[derive(Clone, Debug)]
-struct SubstitutionReplacer(String);
+enum SubstitutionReplacer {
+    Literal(String),
+    Template(String),
+}
 
 /// Struct representing a substitution rule.
 #[derive(Clone, Debug)]
@@ -73,7 +76,11 @@ impl SubstitutionRule {
         let regex = Regex::new(pattern)?;
         Ok(Self {
             pattern: regex,
-            replacement: SubstitutionReplacer(replacement.into()),
+            replacement: if replacement.contains(['\\', '~']) {
+                SubstitutionReplacer::Template(replacement.into())
+            } else {
+                SubstitutionReplacer::Literal(replacement.into())
+            },
             global,
             print,
             apply_to_hardlinks,
@@ -96,8 +103,19 @@ impl SubstitutionRule {
         true
     }
 
-    fn append_replacement(&self, caps: &Captures<'_>, result: &mut String) {
-        let replacement = self.replacement.0.as_str();
+    fn replace_first(&self, input: &str, result: &mut String) -> Option<usize> {
+        let replacement = match &self.replacement {
+            SubstitutionReplacer::Literal(text) => {
+                let m = self.pattern.find(input)?;
+                result.push_str(&input[..m.start()]);
+                result.push_str(text);
+                return Some(m.end());
+            }
+            SubstitutionReplacer::Template(template) => template,
+        };
+        let caps = self.pattern.captures(input)?;
+        let matched = caps.get(0)?;
+        result.push_str(&input[..matched.start()]);
         let mut chars = replacement.chars();
         while let Some(ch) = chars.next() {
             if ch == '\\' {
@@ -122,6 +140,7 @@ impl SubstitutionRule {
                 result.push(ch);
             }
         }
+        Some(matched.end())
     }
 }
 
@@ -137,7 +156,7 @@ impl SubstitutionRules {
     #[inline]
     pub(crate) fn apply<'a>(
         &self,
-        name: impl Into<Cow<'a, str>>,
+        name: &'a str,
         is_symlink: bool,
         is_hardlink: bool,
     ) -> Cow<'a, str> {
@@ -151,17 +170,12 @@ impl SubstitutionRules {
 /// consumed their matched portions. The `from_begin` flag (`b`/`B`) resets the
 /// source to the accumulated result before applying that rule.
 fn apply_substitutions<'a>(
-    name: impl Into<Cow<'a, str>>,
+    name: &'a str,
     substitutions: &[SubstitutionRule],
     is_symlink: bool,
     is_hardlink: bool,
 ) -> Cow<'a, str> {
-    let original = name.into();
-    // The source starts out identical to the original; borrow it instead of
-    // cloning. It is only replaced (with an owned value) when a `from_begin`
-    // rule resets matching to the accumulated result, which requires a
-    // previous match.
-    let mut source = Cow::Borrowed(original.as_ref());
+    let mut source = Cow::Borrowed(name);
     let mut pos: usize = 0;
     let mut result = String::new();
     let mut got_match = false;
@@ -172,7 +186,6 @@ fn apply_substitutions<'a>(
             continue;
         }
 
-        // from_begin: reset matching position to accumulated result
         if rule.from_begin && got_match {
             result.push_str(&source[pos..]);
             source = Cow::Owned(std::mem::take(&mut result));
@@ -183,23 +196,16 @@ fn apply_substitutions<'a>(
             let remaining = &source[pos..];
             let is_end = remaining.is_empty();
 
-            let Some(captures) = rule.pattern.captures(remaining) else {
+            let Some(end) = rule.replace_first(remaining, &mut result) else {
                 break;
             };
-            let m = captures.get(0).unwrap();
 
             got_match = true;
             print_match |= rule.print;
 
-            // Append pre-match text
-            result.push_str(&remaining[..m.start()]);
-
-            // Append replacement
-            rule.append_replacement(&captures, &mut result);
-
-            // Advance past match (bsdtar checks rm_eo > 0, not rm_eo > rm_so)
-            if m.end() > 0 {
-                pos += m.end();
+            // bsdtar advances by rm_eo even for an empty match after a nonempty prefix.
+            if end > 0 {
+                pos += end;
             } else if !is_end {
                 // Zero-length match: copy one character and advance
                 let advance = remaining.chars().next().map_or(0, |c| c.len_utf8());
@@ -216,13 +222,11 @@ fn apply_substitutions<'a>(
     if got_match {
         result.push_str(&source[pos..]);
         if print_match {
-            eprintln!("{original} >> {result}");
+            eprintln!("{name} >> {result}");
         }
         Cow::Owned(result)
     } else {
-        // No rule matched, so the source was never replaced and still holds
-        // the original input.
-        original
+        Cow::Borrowed(name)
     }
 }
 
@@ -506,10 +510,10 @@ mod tests {
 
     #[test]
     fn no_match_returns_original() {
-        assert_eq!(
+        assert!(matches!(
             rules(&["/xyz/abc/"]).apply("in/d1/foo", false, false),
-            "in/d1/foo"
-        );
+            Cow::Borrowed("in/d1/foo")
+        ));
     }
 
     #[test]
