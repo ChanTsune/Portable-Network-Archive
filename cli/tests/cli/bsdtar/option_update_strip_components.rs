@@ -133,10 +133,10 @@ fn collect_paths_with_mtime(archive: &Path) -> Vec<(String, Option<PnaDuration>)
     }
 }
 
-fn count_per_path(entries: &[(String, Option<PnaDuration>)]) -> HashMap<String, usize> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
+fn count_per_path(entries: &[(String, Option<PnaDuration>)]) -> HashMap<&str, usize> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
     for (p, _) in entries {
-        *counts.entry(p.clone()).or_insert(0) += 1;
+        *counts.entry(p.as_str()).or_insert(0) += 1;
     }
     counts
 }

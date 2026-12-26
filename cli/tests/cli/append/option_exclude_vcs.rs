@@ -90,7 +90,7 @@ fn append_with_exclude_vcs() {
     for (path, after_count) in &after_counts {
         let before_count = before_counts.get(path).copied().unwrap_or(0);
         if *after_count > before_count {
-            added_paths.insert(path.clone());
+            added_paths.insert(path.as_str());
         }
     }
     // Verify appended entries do not contain VCS paths
