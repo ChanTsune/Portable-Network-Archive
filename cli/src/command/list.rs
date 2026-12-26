@@ -785,19 +785,16 @@ pub(crate) fn run_list_archive<'a>(
 }
 
 fn print_entries<'a>(
-    entries: Vec<TableRow>,
+    mut entries: Vec<TableRow>,
     mut globs: BsdGlobMatcher,
     filter: PathFilter<'a>,
     options: ListOptions,
 ) -> anyhow::Result<()> {
-    let entries = entries
-        .into_iter()
-        .filter(|r| {
-            let matched = globs.is_empty() || globs.matches(r.entry_type.name());
-            let time_ok = options.time_filters.matches(r.created, r.modified);
-            matched && time_ok && !filter.excluded(r.entry_type.name())
-        })
-        .collect::<Vec<_>>();
+    entries.retain_mut(|r| {
+        let matched = globs.is_empty() || globs.matches(r.entry_type.name());
+        let time_ok = options.time_filters.matches(r.created, r.modified);
+        matched && time_ok && !filter.excluded(r.entry_type.name())
+    });
     globs.ensure_all_matched()?;
     if options.out_to_stderr {
         let stream = anstream::AutoStream::new(io::stderr().lock(), options.color.into());
