@@ -25,7 +25,7 @@ impl PathTransformers {
     #[inline]
     pub(crate) fn apply<'a>(
         &self,
-        input: impl Into<Cow<'a, str>>,
+        input: &'a str,
         is_symlink: bool,
         is_hardlink: bool,
     ) -> Cow<'a, str> {

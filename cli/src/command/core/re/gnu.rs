@@ -92,12 +92,7 @@ impl TransformRule {
         })
     }
 
-    fn apply<'a>(
-        &self,
-        input: &'a str,
-        is_symlink: bool,
-        is_hardlink: bool,
-    ) -> Option<Cow<'a, str>> {
+    fn apply(&self, input: &str, is_symlink: bool, is_hardlink: bool) -> Option<String> {
         if is_symlink && !self.apply_to_symlinks {
             return None;
         }
@@ -109,40 +104,19 @@ impl TransformRule {
         }
 
         if let Some(n) = self.match_number {
-            let mut count = 0;
-            return Some(self.pattern.replace_all(input, |caps: &regex::Captures| {
-                count += 1;
-                if count == n {
-                    self.replacement.clone()
-                } else {
-                    caps.get(0).unwrap().as_str().to_string()
-                }
-            }));
+            let m = self.pattern.find_iter(input).nth(n.checked_sub(1)?)?;
+            return Some([&input[..m.start()], &self.replacement, &input[m.end()..]].concat());
         }
         let result = if self.global {
             self.pattern.replace_all(input, self.replacement.as_str())
         } else {
             self.pattern.replace(input, self.replacement.as_str())
         };
-        Some(result)
-    }
-}
-
-fn apply_transforms<'a>(
-    input: impl Into<Cow<'a, str>>,
-    expressions: &[TransformRule],
-    is_symlink: bool,
-    is_hardlink: bool,
-) -> Cow<'a, str> {
-    let mut output = input.into();
-    for rule in expressions {
-        // `Cow::Borrowed` means the rule did not match and the input is
-        // returned unchanged, so only an owned result replaces the output.
-        if let Some(Cow::Owned(applied)) = rule.apply(&output, is_symlink, is_hardlink) {
-            output = Cow::Owned(applied);
+        match result {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(replaced) => Some(replaced),
         }
     }
-    output
 }
 
 #[derive(Clone, Debug)]
@@ -157,11 +131,17 @@ impl TransformRules {
     #[inline]
     pub(crate) fn apply<'a>(
         &self,
-        input: impl Into<Cow<'a, str>>,
+        input: &'a str,
         is_symlink: bool,
         is_hardlink: bool,
     ) -> Cow<'a, str> {
-        apply_transforms(input, &self.0, is_symlink, is_hardlink)
+        let mut output = Cow::Borrowed(input);
+        for rule in &self.0 {
+            if let Some(replaced) = rule.apply(&output, is_symlink, is_hardlink) {
+                output = Cow::Owned(replaced);
+            }
+        }
+        output
     }
 }
 
@@ -171,10 +151,16 @@ mod tests {
 
     #[test]
     fn basic_replacement() {
-        let input = "usr/bin";
-        let expressions = TransformRule::from_str("s,usr/,usr/local/,").unwrap();
-        let transformed = expressions.apply(input, false, false).unwrap();
-        assert_eq!(transformed, "usr/local/bin");
+        let rules = TransformRules::new(vec![
+            "s,usr/,usr/local/,".parse().unwrap(),
+            "s,lib$,lib64,".parse().unwrap(),
+        ]);
+        assert_eq!(rules.apply("usr/bin", false, false), "usr/local/bin");
+        assert_eq!(rules.apply("usr/lib", false, false), "usr/local/lib64");
+        assert!(matches!(
+            rules.apply("bin", false, false),
+            Cow::Borrowed("bin")
+        ));
     }
 
     #[test]
@@ -211,9 +197,13 @@ mod tests {
 
     #[test]
     fn match_number() {
-        let input = "foo foo foo";
-        let expressions = TransformRule::from_str("s,foo,bar,2").unwrap();
-        let transformed = expressions.apply(input, false, false).unwrap();
-        assert_eq!(transformed, "foo bar foo");
+        let rules = TransformRules::new(vec!["s,foo,bar,2".parse().unwrap()]);
+        assert_eq!(rules.apply("foo foo foo", false, false), "foo bar foo");
+        assert!(matches!(
+            rules.apply("foo", false, false),
+            Cow::Borrowed("foo")
+        ));
+        let rules = TransformRules::new(vec!["s,,!,2".parse().unwrap()]);
+        assert_eq!(rules.apply("あい", false, false), "あ!い");
     }
 }
