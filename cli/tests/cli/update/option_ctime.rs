@@ -22,7 +22,7 @@ const UPDATED_ATIME: Duration = Duration::seconds(UPDATED_ATIME_SECS as i64);
 const CTIME_2002: Duration = Duration::seconds(1_009_843_200);
 
 /// Precondition: An archive contains files.
-/// Action: Modify a file, run `pna experimental update --sync` with `--ctime`.
+/// Action: Modify a file, run `pna update --sync` with `--ctime`.
 /// Expectation: All entries in the archive have the specified ctime.
 ///   `--sync` forces realignment of the archive to the disk state, replacing
 ///   pre-existing entries; without `--sync` the original copies would remain.
@@ -61,7 +61,6 @@ fn update_with_ctime() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "--ctime",
         "2024-01-01T00:00:00Z",
@@ -84,7 +83,7 @@ fn update_with_ctime() {
 }
 
 /// Precondition: An archive contains files.
-/// Action: Modify a file, run `pna experimental update` with `--ctime` and `--clamp-ctime`.
+/// Action: Modify a file, run `pna update` with `--ctime` and `--clamp-ctime`.
 /// Expectation: All entries in the archive have ctime clamped to the specified value.
 #[test]
 fn update_with_clamp_ctime() {
@@ -121,7 +120,6 @@ fn update_with_clamp_ctime() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "--ctime",
         "2024-01-01T00:00:00Z",

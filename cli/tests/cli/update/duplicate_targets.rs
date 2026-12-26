@@ -11,7 +11,7 @@ use std::{
 const DURATION_24_HOURS: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Precondition: An archive contains an entry created from a single file.
-/// Action: Run `pna experimental update --sync` naming that same file twice
+/// Action: Run `pna update --sync` naming that same file twice
 /// while it has a newer mtime than the archived entry.
 /// Expectation: No duplicate-target warning is emitted (the same path
 /// specified twice is treated as idempotent), and the archive ends up with
@@ -51,7 +51,6 @@ fn update_with_duplicate_source_argument_is_idempotent() {
 
     cargo_bin_cmd!("pna")
         .args([
-            "experimental",
             "update",
             "-f",
             &archive_path,
@@ -89,7 +88,7 @@ fn update_with_duplicate_source_argument_is_idempotent() {
 }
 
 /// Precondition: An archive contains a directory and a file inside it.
-/// Action: Run `pna experimental update --sync` naming both the directory
+/// Action: Run `pna update --sync` naming both the directory
 /// and the contained file while the file has a newer mtime than the archive.
 /// Expectation: No duplicate-target warning is emitted because the repeated
 /// collected path came from overlapping source arguments and is idempotent.
@@ -128,7 +127,6 @@ fn update_with_overlapping_directory_and_file_arguments_does_not_warn() {
 
     cargo_bin_cmd!("pna")
         .args([
-            "experimental",
             "update",
             "-f",
             &archive_path,
@@ -143,7 +141,7 @@ fn update_with_overlapping_directory_and_file_arguments_does_not_warn() {
 }
 
 /// Precondition: An archive contains multiple entries.
-/// Action: Run a normal `pna experimental update` with no overlapping or
+/// Action: Run a normal `pna update` with no overlapping or
 /// colliding source arguments.
 /// Expectation: No duplicate-target warning is emitted.
 #[test]
@@ -174,14 +172,14 @@ fn update_without_duplicate_targets_does_not_warn() {
     fs::write(&file_a, b"a-updated").unwrap();
 
     cargo_bin_cmd!("pna")
-        .args(["experimental", "update", "-f", &archive_path, &file_a])
+        .args(["update", "-f", &archive_path, &file_a])
         .assert()
         .success()
         .stderr(predicate::str::contains("Multiple update sources").not());
 }
 
 /// Precondition: An archive contains an entry created from a single file.
-/// Action: Run `pna experimental update` naming that file twice with
+/// Action: Run `pna update` naming that file twice with
 /// different literal spellings ("dir/a.txt" and "./dir/a.txt") that resolve
 /// to the same archive entry name.
 /// Expectation: A warning is emitted identifying the colliding archive entry
@@ -208,7 +206,6 @@ fn update_with_conflicting_source_spellings_warns() {
 
     cargo_bin_cmd!("pna")
         .args([
-            "experimental",
             "update",
             "-f",
             &archive_path,

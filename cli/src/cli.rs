@@ -544,15 +544,7 @@ mod tests {
             vec!["pna", "c", "-f", "a.pna", "src", "--pbkdf2"],
             vec!["pna", "c", "-f", "a.pna", "src", "--aes", "--argon2"],
             vec!["pna", "a", "-f", "a.pna", "src", "--aes"],
-            vec![
-                "pna",
-                "experimental",
-                "update",
-                "-f",
-                "a.pna",
-                "src",
-                "--aes",
-            ],
+            vec!["pna", "update", "-f", "a.pna", "src", "--aes"],
             vec![
                 "pna", "compat", "bsdtar", "-c", "-f", "out.pna", "src", "--aes",
             ],

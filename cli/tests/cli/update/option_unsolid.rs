@@ -8,7 +8,7 @@ const DURATION_24_HOURS: time::Duration = time::Duration::from_secs(24 * 60 * 60
 
 /// Precondition: A solid mode archive exists and a source file is modified
 /// with a newer mtime.
-/// Action: Run `pna experimental update` with `--unsolid`.
+/// Action: Run `pna update` with `--unsolid`.
 /// Expectation: All entries are converted to normal entries, the entry path
 /// set is unchanged, and extraction yields the updated content.
 #[test]
@@ -50,7 +50,6 @@ fn update_with_unsolid() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "--unsolid",
         "-f",

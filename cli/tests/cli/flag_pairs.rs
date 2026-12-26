@@ -38,28 +38,20 @@ const PAIRS: &[(&[&str], &str, &str)] = &[
         "--preserve-acls",
         "--no-preserve-acls",
     ),
+    (&["update", "-f", "a.pna"], "--recursive", "--no-recursive"),
+    (&["update", "-f", "a.pna"], "--keep-dir", "--no-keep-dir"),
     (
-        &["experimental", "update", "-f", "a.pna"],
-        "--recursive",
-        "--no-recursive",
-    ),
-    (
-        &["experimental", "update", "-f", "a.pna"],
-        "--keep-dir",
-        "--no-keep-dir",
-    ),
-    (
-        &["experimental", "update", "-f", "a.pna"],
+        &["update", "-f", "a.pna"],
         "--preserve-xattrs",
         "--no-preserve-xattrs",
     ),
     (
-        &["experimental", "update", "-f", "a.pna", "--unstable"],
+        &["update", "-f", "a.pna", "--unstable"],
         "--preserve-permissions",
         "--no-preserve-permissions",
     ),
     (
-        &["experimental", "update", "-f", "a.pna", "--unstable"],
+        &["update", "-f", "a.pna", "--unstable"],
         "--preserve-acls",
         "--no-preserve-acls",
     ),
