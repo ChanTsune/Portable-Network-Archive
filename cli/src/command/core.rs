@@ -1937,7 +1937,7 @@ pub(crate) fn read_archive_source(
     #[allow(clippy::too_many_arguments)]
     fn process_source<R: io::BufRead>(
         mut reader: R,
-        source_name: &str,
+        source_name: impl fmt::Display,
         create_options: &CreateOptions,
         filter: &PathFilter<'_>,
         time_filters: &TimeFilters,
@@ -1978,7 +1978,7 @@ pub(crate) fn read_archive_source(
             let reader = io::BufReader::with_capacity(64 * 1024, file);
             process_source(
                 reader,
-                &path.display().to_string(),
+                path.display(),
                 create_options,
                 filter,
                 time_filters,
