@@ -22,8 +22,7 @@ mod platform {
         let result = Command::new("mount")
             .args(["-t", "tmpfs", "tmpfs", test_path])
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+            .is_ok_and(|s| s.success());
         if result {
             let _ = Command::new("umount").arg(test_path).status();
         }
