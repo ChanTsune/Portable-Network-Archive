@@ -103,19 +103,19 @@ pub(crate) struct SetAclCommand {
     #[command(flatten)]
     files: FileOperands,
     #[arg(long, help = "Set the ACL on the specified file.")]
-    set: Option<AclEntries>,
+    set: Option<AclArgument>,
     #[arg(
         short = 'm',
         long,
         help = "Modify the ACL on the specified file. New entries will be added, and existing entries will be modified according to the entries argument."
     )]
-    modify: Option<AclEntries>,
+    modify: Option<AclArgument>,
     #[arg(
         short = 'x',
         long,
         help = "Remove the ACL entries specified there from the access or default ACLs of the specified files."
     )]
-    remove: Option<AclEntries>,
+    remove: Option<AclArgument>,
     #[arg(
         long,
         help = "Target ACL platform",
@@ -173,12 +173,32 @@ impl Command for SetAclCommand {
 }
 
 #[derive(Clone, Eq, PartialEq, Hash, Debug)]
+struct AclArgument {
+    entry: AclEntries,
+    comma_separated: bool,
+}
+
+impl FromStr for AclArgument {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let entry: AclEntries = s.parse()?;
+        let comma_separated = entry.permissions.is_some()
+            && s.rsplit_once(':')
+                .is_some_and(|(_, permissions)| permissions.contains(','));
+        Ok(Self {
+            entry,
+            comma_separated,
+        })
+    }
+}
+
+#[derive(Clone, Eq, PartialEq, Hash, Debug)]
 pub(crate) struct AclEntries {
     default: bool,
     allow: Option<bool>,
     owner: OwnerType,
     permissions: Option<Vec<String>>,
-    comma_separated: bool,
 }
 
 impl AclEntries {
@@ -297,11 +317,10 @@ impl FromStr for AclEntries {
                     (char(':'), take_while(|_| true)),
                     |(_, c): (_, &str)| {
                         if c.is_empty() {
-                            (Vec::new(), false)
+                            Vec::new()
                         } else {
                             let separator = if c.contains(',') { ',' } else { '|' };
-                            let permissions = c
-                                .split(separator)
+                            c.split(separator)
                                 .flat_map(|it| {
                                     if let Some(cap) = rwx_regex.captures(it) {
                                         cap.iter()
@@ -314,21 +333,16 @@ impl FromStr for AclEntries {
                                         vec![it.to_string()]
                                     }
                                 })
-                                .collect();
-                            (permissions, separator == ',')
+                                .collect()
                         }
                     },
                 )),
             ),
-            |(d, owner, allow, permissions)| {
-                let (permissions, comma_separated) = permissions.unzip();
-                AclEntries {
-                    default: d.unwrap_or_default(),
-                    allow,
-                    owner,
-                    permissions,
-                    comma_separated: comma_separated.unwrap_or_default(),
-                }
+            |(d, owner, allow, permissions)| AclEntries {
+                default: d.unwrap_or_default(),
+                allow,
+                owner,
+                permissions,
             },
         )
         .parse_complete(s)
@@ -416,9 +430,9 @@ fn archive_set_acl(args: SetAclCommand, umask: Umask) -> anyhow::Result<()> {
         }
         SetAclsStrategy::Apply {
             globs,
-            set: args.set,
-            modify: args.modify,
-            remove: args.remove,
+            set: args.set.map(|arg| arg.entry),
+            modify: args.modify.map(|arg| arg.entry),
+            remove: args.remove.map(|arg| arg.entry),
             platform: args.platform,
         }
     };
@@ -653,7 +667,6 @@ mod tests {
                 allow: None,
                 owner: OwnerType::User(Identifier("uname".into())),
                 permissions: None,
-                comma_separated: false,
             }
         );
         assert_eq!(
@@ -663,7 +676,6 @@ mod tests {
                 allow: None,
                 owner: OwnerType::Owner,
                 permissions: None,
-                comma_separated: false,
             }
         );
         assert_eq!(
@@ -672,7 +684,6 @@ mod tests {
                 default: false,
                 allow: None,
                 owner: OwnerType::User(Identifier("uname".into())),
-                comma_separated: false,
                 permissions: Some(Vec::new()),
             }
         );
@@ -687,7 +698,6 @@ mod tests {
                 allow: None,
                 owner: OwnerType::OwnerGroup,
                 permissions: None,
-                comma_separated: false,
             }
         );
         assert_eq!(
@@ -697,7 +707,6 @@ mod tests {
                 allow: None,
                 owner: OwnerType::Group(Identifier("gname".into())),
                 permissions: None,
-                comma_separated: false,
             }
         );
         assert_eq!(
@@ -706,7 +715,6 @@ mod tests {
                 default: false,
                 allow: None,
                 owner: OwnerType::OwnerGroup,
-                comma_separated: false,
                 permissions: Some(Vec::new()),
             }
         );
@@ -716,7 +724,6 @@ mod tests {
                 default: false,
                 allow: None,
                 owner: OwnerType::Group(Identifier("gname".into())),
-                comma_separated: false,
                 permissions: Some(Vec::new()),
             }
         );
@@ -731,7 +738,6 @@ mod tests {
                 allow: None,
                 owner: OwnerType::Mask,
                 permissions: None,
-                comma_separated: false,
             }
         );
         assert_eq!(
@@ -741,7 +747,6 @@ mod tests {
                 allow: None,
                 owner: OwnerType::Mask,
                 permissions: None,
-                comma_separated: false,
             }
         );
     }
@@ -756,7 +761,6 @@ mod tests {
                     allow: None,
                     owner: OwnerType::Everyone,
                     permissions: None,
-                    comma_separated: false,
                 }
             );
         }
@@ -771,7 +775,6 @@ mod tests {
                 allow: None,
                 owner: OwnerType::Other,
                 permissions: None,
-                comma_separated: false,
             }
         );
         assert_eq!(
@@ -781,7 +784,6 @@ mod tests {
                 allow: None,
                 owner: OwnerType::Other,
                 permissions: None,
-                comma_separated: false,
             }
         );
     }
@@ -794,7 +796,6 @@ mod tests {
                 default: true,
                 allow: None,
                 owner: OwnerType::Owner,
-                comma_separated: false,
                 permissions: Some(vec!["r".into(), "w".into(), "x".into()]),
             }
         );
@@ -804,7 +805,6 @@ mod tests {
                 default: true,
                 allow: None,
                 owner: OwnerType::Owner,
-                comma_separated: false,
                 permissions: Some(vec!["r".into(), "w".into()]),
             }
         );
@@ -814,7 +814,6 @@ mod tests {
                 default: true,
                 allow: None,
                 owner: OwnerType::Owner,
-                comma_separated: false,
                 permissions: Some(vec!["r".into(), "x".into()]),
             }
         );
@@ -824,7 +823,6 @@ mod tests {
                 default: true,
                 allow: None,
                 owner: OwnerType::Owner,
-                comma_separated: false,
                 permissions: Some(vec!["w".into()]),
             }
         );
@@ -834,7 +832,6 @@ mod tests {
                 default: true,
                 allow: None,
                 owner: OwnerType::Owner,
-                comma_separated: false,
                 permissions: Some(vec![]),
             }
         );
