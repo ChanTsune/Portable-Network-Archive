@@ -231,20 +231,20 @@ fn acl_set_restore_compat() {
         "\n",
     ));
 
-    // Restore acl
     cargo_bin_cmd!("pna")
         .args([
-            "--quiet",
             "experimental",
             "acl",
             "set",
+            "--overwrite",
             "-f",
             "acl_set_restore_compat/mixed_acl.pna",
             "--restore",
             "acl_set_restore_compat/acl_dump.txt",
         ])
         .assert()
-        .success();
+        .success()
+        .stderr("warning: comma-separated ACL permissions and flags are deprecated. Use '|' instead of ','.\n");
 
     let mut cmd = cargo_bin_cmd!("pna");
     let assert = cmd
