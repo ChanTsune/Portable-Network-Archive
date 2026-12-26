@@ -17,7 +17,7 @@ use crate::{
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum, ValueHint};
 use log::{Level, LevelFilter};
 use pna::{HashAlgorithm, KdfCostLimits};
-use std::{io, path::PathBuf};
+use std::{io, path::PathBuf, sync::OnceLock};
 pub(crate) use value::*;
 
 #[derive(Parser, Clone, Debug)]
@@ -64,7 +64,7 @@ impl GlobalArgs {
 /// # Thread Safety
 ///
 /// `GlobalContext` should be created before any parallel processing.
-/// The umask is captured at construction time to minimize exposure to the
+/// The umask is captured on first construction to minimize exposure to the
 /// inherent race window in umask reading.
 #[derive(Debug)]
 pub(crate) struct GlobalContext {
@@ -76,10 +76,11 @@ pub(crate) struct GlobalContext {
 impl GlobalContext {
     /// Creates a new execution context, capturing runtime values.
     ///
-    /// This MUST be called before spawning any threads that may create files,
-    /// as umask reading involves a brief race window.
+    /// This MUST first be called before spawning any threads that may create
+    /// files, as umask reading involves a brief race window.
     pub(crate) fn new(args: GlobalArgs) -> Self {
-        Self::with_umask(args, Umask::new(current_umask()))
+        static UMASK: OnceLock<Umask> = OnceLock::new();
+        Self::with_umask(args, *UMASK.get_or_init(|| Umask::new(current_umask())))
     }
 
     fn with_umask(args: GlobalArgs, umask: Umask) -> Self {
