@@ -921,11 +921,9 @@ fn run_create_archive(args: BsdtarCommand) -> anyhow::Result<()> {
     if let Some(p) = args.exclude_from {
         exclude.extend(read_paths(p, args.null)?);
     }
-    let vcs_patterns = args
-        .exclude_vcs
-        .then(|| VCS_FILES.iter().copied())
-        .into_iter()
-        .flatten();
+    let vcs_patterns = if args.exclude_vcs { VCS_FILES } else { &[] }
+        .iter()
+        .copied();
     let filter = PathFilter::new(
         args.include.iter().map(|s| s.as_str()),
         exclude.iter().map(|s| s.as_str()).chain(vcs_patterns),
@@ -1062,11 +1060,9 @@ fn run_extract_archive(ctx: &GlobalContext, args: BsdtarCommand) -> anyhow::Resu
     if let Some(p) = args.exclude_from {
         exclude.extend(read_paths(p, args.null)?);
     }
-    let vcs_patterns = args
-        .exclude_vcs
-        .then(|| VCS_FILES.iter().copied())
-        .into_iter()
-        .flatten();
+    let vcs_patterns = if args.exclude_vcs { VCS_FILES } else { &[] }
+        .iter()
+        .copied();
     let filter = PathFilter::new(
         args.include.iter().map(|s| s.as_str()),
         exclude.iter().map(|s| s.as_str()).chain(vcs_patterns),
@@ -1266,11 +1262,9 @@ fn run_list_archive(args: BsdtarCommand) -> anyhow::Result<()> {
     if let Some(p) = args.exclude_from {
         exclude.extend(read_paths(p, args.null)?);
     }
-    let vcs_patterns = args
-        .exclude_vcs
-        .then(|| VCS_FILES.iter().copied())
-        .into_iter()
-        .flatten();
+    let vcs_patterns = if args.exclude_vcs { VCS_FILES } else { &[] }
+        .iter()
+        .copied();
     let filter = PathFilter::new(
         args.include.iter().map(|s| s.as_str()),
         exclude.iter().map(|s| s.as_str()).chain(vcs_patterns),
@@ -1388,11 +1382,9 @@ fn run_append(args: BsdtarCommand) -> anyhow::Result<()> {
     if let Some(p) = args.exclude_from {
         exclude.extend(read_paths(p, args.null)?);
     }
-    let vcs_patterns = args
-        .exclude_vcs
-        .then(|| VCS_FILES.iter().copied())
-        .into_iter()
-        .flatten();
+    let vcs_patterns = if args.exclude_vcs { VCS_FILES } else { &[] }
+        .iter()
+        .copied();
     let filter = PathFilter::new(
         args.include.iter().map(|s| s.as_str()),
         exclude.iter().map(|s| s.as_str()).chain(vcs_patterns),
@@ -1571,11 +1563,9 @@ fn run_update(args: BsdtarCommand, umask: Umask) -> anyhow::Result<()> {
     if let Some(p) = args.exclude_from {
         exclude.extend(read_paths(p, args.null)?);
     }
-    let vcs_patterns = args
-        .exclude_vcs
-        .then(|| VCS_FILES.iter().copied())
-        .into_iter()
-        .flatten();
+    let vcs_patterns = if args.exclude_vcs { VCS_FILES } else { &[] }
+        .iter()
+        .copied();
     let filter = PathFilter::new(
         args.include.iter().map(|s| s.as_str()),
         exclude.iter().map(|s| s.as_str()).chain(vcs_patterns),
