@@ -4,7 +4,7 @@ use portable_network_archive::cli;
 use std::{collections::HashSet, fs};
 
 /// Precondition: An archive contains multiple files.
-/// Action: Delete a file from source, run `pna experimental update` without `--sync`.
+/// Action: Delete a file from source, run `pna update` without `--sync`.
 /// Expectation: Entries for deleted source files are preserved in the archive.
 #[test]
 fn update_without_sync() {
@@ -45,7 +45,6 @@ fn update_without_sync() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         "update_without_sync/archive.pna",
@@ -84,7 +83,7 @@ fn update_without_sync() {
 }
 
 /// Precondition: An archive contains multiple files.
-/// Action: Delete a file from source, run `pna experimental update` with `--sync`.
+/// Action: Delete a file from source, run `pna update` with `--sync`.
 /// Expectation: Entries for deleted source files are removed from the archive.
 #[test]
 fn update_with_sync() {
@@ -125,7 +124,6 @@ fn update_with_sync() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         "update_with_sync/archive.pna",
@@ -194,7 +192,7 @@ fn update_with_sync() {
 }
 
 /// Precondition: An archive contains multiple files, all of which exist on disk.
-/// Action: Run `pna experimental update --sync` with `--exclude` matching one file.
+/// Action: Run `pna update --sync` with `--exclude` matching one file.
 /// Expectation: The excluded entry is kept; --sync prunes only entries whose
 /// files no longer exist on disk, not entries filtered out of collection.
 #[test]
@@ -226,7 +224,6 @@ fn update_with_sync_keeps_excluded_but_existing_file() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "--sync",
         "-f",
@@ -258,7 +255,7 @@ fn update_with_sync_keeps_excluded_but_existing_file() {
 }
 
 /// Precondition: An archive contains multiple files, all of which exist on disk.
-/// Action: Run `pna experimental update --sync` with a future `--newer-mtime`
+/// Action: Run `pna update --sync` with a future `--newer-mtime`
 /// filter so that no file is collected.
 /// Expectation: All entries are kept; time-filtered files still exist on disk.
 #[test]
@@ -290,7 +287,6 @@ fn update_with_sync_keeps_time_filtered_files() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "--sync",
         "-f",
@@ -318,7 +314,7 @@ fn update_with_sync_keeps_time_filtered_files() {
 }
 
 /// Precondition: None.
-/// Action: Parse `pna experimental update --sync` together with a `-s`
+/// Action: Parse `pna update --sync` together with a `-s`
 /// substitution rule.
 /// Expectation: Argument parsing fails, since `--sync` prunes entries by
 /// checking whether the stored name exists on disk, and a substitution rule
@@ -329,7 +325,6 @@ fn update_sync_conflicts_with_substitution() {
 
     let result = cli::Cli::try_parse_from([
         "pna",
-        "experimental",
         "update",
         "-f",
         "dummy.pna",
@@ -347,7 +342,7 @@ fn update_sync_conflicts_with_substitution() {
 }
 
 /// Precondition: None.
-/// Action: Parse `pna experimental update --sync` together with `--transform`.
+/// Action: Parse `pna update --sync` together with `--transform`.
 /// Expectation: Argument parsing fails for the same reason as `-s`.
 #[test]
 fn update_sync_conflicts_with_transform() {
@@ -355,7 +350,6 @@ fn update_sync_conflicts_with_transform() {
 
     let result = cli::Cli::try_parse_from([
         "pna",
-        "experimental",
         "update",
         "-f",
         "dummy.pna",
@@ -373,7 +367,7 @@ fn update_sync_conflicts_with_transform() {
 }
 
 /// Precondition: None.
-/// Action: Parse `pna experimental update --sync` together with
+/// Action: Parse `pna update --sync` together with
 /// `--strip-components`.
 /// Expectation: Argument parsing fails for the same reason as `-s`.
 #[test]
@@ -382,7 +376,6 @@ fn update_sync_conflicts_with_strip_components() {
 
     let result = cli::Cli::try_parse_from([
         "pna",
-        "experimental",
         "update",
         "-f",
         "dummy.pna",

@@ -61,7 +61,6 @@ fn update_keeps_entry_when_only_subsecond_differs() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         &archive_path,

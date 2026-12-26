@@ -7,7 +7,7 @@ const DURATION_24_HOURS: time::Duration = time::Duration::from_secs(24 * 60 * 60
 
 /// Precondition: The source tree is archived and split into multiple parts,
 /// then a source file is modified with a newer mtime.
-/// Action: Run `pna experimental update` on the first part of the multipart archive.
+/// Action: Run `pna update` on the first part of the multipart archive.
 /// Expectation: All parts are read as one archive, the result is written as a
 /// single unsplit archive, the entry set is unchanged, and extraction yields
 /// the updated content. The original part files remain on disk.
@@ -69,7 +69,6 @@ fn update_multipart_archive() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         "update_multipart/split/archive.part1.pna",
@@ -125,7 +124,7 @@ fn update_multipart_archive() {
 
 /// Precondition: The source tree is archived and split into multiple parts,
 /// then a source file is deleted from disk.
-/// Action: Run `pna experimental update --sync` on the first part of the
+/// Action: Run `pna update --sync` on the first part of the
 /// multipart archive.
 /// Expectation: Only the entry whose file is missing on disk is pruned from
 /// the merged archive; entries from all parts are otherwise preserved.
@@ -179,7 +178,6 @@ fn update_multipart_archive_with_sync() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "--sync",
         "-f",

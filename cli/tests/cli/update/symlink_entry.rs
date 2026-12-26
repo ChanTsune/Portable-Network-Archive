@@ -26,7 +26,7 @@ fn create_symlink_archive(dir: &str) {
 
 /// Precondition: An archive contains a symlink entry and the source tree is
 /// unchanged.
-/// Action: Run `pna experimental update`.
+/// Action: Run `pna update`.
 /// Expectation: The symlink entry is preserved with its symlink kind and the
 /// entry set is unchanged.
 #[test]
@@ -43,7 +43,6 @@ fn update_keeps_symlink_entry() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         "update_keeps_symlink/archive.pna",
@@ -76,7 +75,7 @@ fn update_keeps_symlink_entry() {
 
 /// Precondition: An archive contains a symlink entry and the symlink is
 /// removed from disk.
-/// Action: Run `pna experimental update` with `--sync`.
+/// Action: Run `pna update` with `--sync`.
 /// Expectation: The symlink entry is pruned while the target file entry
 /// remains.
 #[test]
@@ -95,7 +94,6 @@ fn update_with_sync_prunes_missing_symlink() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "--sync",
         "-f",
@@ -126,7 +124,7 @@ fn update_with_sync_prunes_missing_symlink() {
 
 /// Precondition: An archive contains a symlink entry whose target is removed
 /// from disk, leaving the symlink itself broken but present.
-/// Action: Run `pna experimental update` with `--sync`.
+/// Action: Run `pna update` with `--sync`.
 /// Expectation: The broken symlink entry is kept (the link itself exists on
 /// disk) while the removed target file entry is pruned.
 #[cfg(unix)]
@@ -146,7 +144,6 @@ fn update_with_sync_keeps_broken_symlink() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "--sync",
         "-f",

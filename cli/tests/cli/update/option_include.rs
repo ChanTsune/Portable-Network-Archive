@@ -18,7 +18,7 @@ fn write_newer(path: &str, content: &[u8]) {
 
 /// Precondition: An archive contains multiple files and all of them are
 /// modified with newer mtimes.
-/// Action: Run `pna experimental update` on the files with `--include`
+/// Action: Run `pna update` on the files with `--include`
 /// matching one of them. Note that include patterns are matched against
 /// each visited path (bsdtar-compatible), so a directory whose name does
 /// not match the pattern is not descended into.
@@ -59,7 +59,6 @@ fn update_with_include() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         "update_with_include/archive.pna",

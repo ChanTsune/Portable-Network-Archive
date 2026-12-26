@@ -35,7 +35,7 @@ fn read_entry_content(archive_path: &str, name: &str) -> Vec<u8> {
 
 /// Precondition: An archive is created without any path transform, so the
 /// stored entry name matches the file's original path.
-/// Action: Make the source file newer, then run `pna experimental update`
+/// Action: Make the source file newer, then run `pna update`
 /// with a `-s` substitution that renames the stored path.
 /// Expectation: Like bsdtar's `-u`, update matches entries by the original
 /// disk path, not by the transformed stored name. The original entry is
@@ -69,7 +69,6 @@ fn update_with_substitution_appends_transformed_name() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         &archive_path,
@@ -103,7 +102,7 @@ fn update_with_substitution_appends_transformed_name() {
 /// Precondition: An archive is created with a `-s` substitution already
 /// applied, so the stored entry name is the transformed name rather than
 /// the file's original disk path.
-/// Action: Without modifying the source file, run `pna experimental update`
+/// Action: Without modifying the source file, run `pna update`
 /// again with the same substitution.
 /// Expectation: Update matches entries by the original disk path, so the
 /// already-transformed stored name never matches an update target. The file
@@ -138,7 +137,6 @@ fn update_with_substitution_reappends_entry_that_cannot_match_transformed_name()
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         &archive_path,
@@ -167,7 +165,7 @@ fn update_with_substitution_reappends_entry_that_cannot_match_transformed_name()
 }
 
 /// Precondition: An archive is created without any path transform.
-/// Action: Make the source file newer, then run `pna experimental update`
+/// Action: Make the source file newer, then run `pna update`
 /// with `--strip-components` removing a leading path element.
 /// Expectation: Same matching behavior as with `-s`: matching uses the
 /// original disk path, so the original entry is kept and a new entry is
@@ -200,7 +198,6 @@ fn update_with_strip_components_appends_transformed_name() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         &archive_path,

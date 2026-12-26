@@ -17,7 +17,7 @@ fn write_newer(path: &str, content: &[u8]) {
 }
 
 /// Precondition: An archive contains multiple files.
-/// Action: Run `pna experimental update` with `--output` after modifying one
+/// Action: Run `pna update` with `--output` after modifying one
 /// of the source files.
 /// Expectation: The source archive is left untouched, and a new archive is
 /// written to the given output path reflecting the updated content.
@@ -55,7 +55,6 @@ fn update_with_output() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         "update_with_output/archive.pna",
@@ -182,7 +181,7 @@ fn create_overwrite_fixture(dir: &str) {
 }
 
 /// Precondition: An archive and a pre-existing output file exist.
-/// Action: Run `pna experimental update` with `--output` pointing at the existing file.
+/// Action: Run `pna update` with `--output` pointing at the existing file.
 /// Expectation: The command fails without touching either file.
 #[test]
 fn update_output_without_overwrite_refuses_to_clobber() {
@@ -193,7 +192,6 @@ fn update_output_without_overwrite_refuses_to_clobber() {
     let error = cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         "update_overwrite/archive.pna",
@@ -221,7 +219,6 @@ fn update_output_with_overwrite_replaces() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         "update_overwrite_ok/archive.pna",

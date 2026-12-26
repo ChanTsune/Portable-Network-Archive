@@ -26,7 +26,7 @@ fn create_directory_archive(dir: &str) {
 
 /// Precondition: An archive contains a directory entry and its contained
 /// file, then the directory is removed from disk.
-/// Action: Run `pna experimental update` with `--sync`.
+/// Action: Run `pna update` with `--sync`.
 /// Expectation: The directory entry and its contained file entry are pruned
 /// while other entries remain.
 #[test]
@@ -45,7 +45,6 @@ fn update_with_sync_prunes_missing_directory() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "--sync",
         "-f",
@@ -80,7 +79,7 @@ fn update_with_sync_prunes_missing_directory() {
 
 /// Precondition: An archive contains a directory entry and its contained
 /// file, then the directory is removed from disk.
-/// Action: Run `pna experimental update` without `--sync`.
+/// Action: Run `pna update` without `--sync`.
 /// Expectation: All entries including the removed directory are preserved.
 #[test]
 fn update_without_sync_keeps_missing_directory() {
@@ -98,7 +97,6 @@ fn update_without_sync_keeps_missing_directory() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         "update_no_sync_missing_dir/archive.pna",
