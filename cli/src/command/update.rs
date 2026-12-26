@@ -27,7 +27,8 @@ use pna::prelude::SystemTimeDurationExt;
 use pna::{Archive, EntryName, KdfCostLimits, Metadata};
 use std::{
     cmp::Ordering,
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -547,15 +548,45 @@ fn update_archive(args: UpdateCommand, umask: Umask) -> anyhow::Result<()> {
 
     let destination = resolve_rewrite_output(archive_path, args.output, args.overwrite)?;
     let mut staged = StagedArchive::new(destination.path, umask, destination.overwrite)?;
-    let mut out_archive = Archive::write_header(staged.as_file_mut())?;
+    update_to_writer(
+        || SplitArchiveReader::new(archives),
+        staged.as_file_mut(),
+        password,
+        limits,
+        &create_options,
+        target_items,
+        sync,
+        missing_mtime,
+        transform_strategy,
+    )?;
 
-    let mut source = SplitArchiveReader::new(archives)?;
-    match transform_strategy {
+    staged.commit()?;
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[hooq::hooq(anyhow)]
+fn update_to_writer<S: ArchiveEntrySource, W: Write>(
+    source: impl FnOnce() -> io::Result<S>,
+    writer: W,
+    password: Option<&[u8]>,
+    limits: KdfCostLimits,
+    create_options: &CreateOptions,
+    target_items: Vec<CollectedEntry>,
+    sync: bool,
+    missing_mtime: MissingTimePolicy,
+    strategy: SolidEntriesTransformStrategy,
+) -> anyhow::Result<W> {
+    let mut out_archive = Archive::write_header(writer)?;
+
+    let mut source = source()?;
+    match strategy {
         SolidEntriesTransformStrategy::UnSolid => run_update_archive(
             &mut source,
             password,
             limits,
-            &create_options,
+            create_options,
             target_items,
             sync,
             missing_mtime,
@@ -568,7 +599,7 @@ fn update_archive(args: UpdateCommand, umask: Umask) -> anyhow::Result<()> {
             &mut source,
             password,
             limits,
-            &create_options,
+            create_options,
             target_items,
             sync,
             missing_mtime,
@@ -578,12 +609,10 @@ fn update_archive(args: UpdateCommand, umask: Umask) -> anyhow::Result<()> {
             false,
         ),
     }?;
-    out_archive.finalize()?;
+    let writer = out_archive.finalize()?;
     drop(source);
 
-    staged.commit()?;
-
-    Ok(())
+    Ok(writer)
 }
 
 #[allow(clippy::too_many_arguments)]
