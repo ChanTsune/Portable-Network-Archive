@@ -61,41 +61,31 @@ fn explicit_output_treats_every_file_as_input() {
     );
 }
 
-/// Precondition: One input archive exists.
-/// Action: Run concat without `--output` (legacy form).
-/// Expectation: The first input is still used as the destination, with a
-/// deprecation warning guiding toward `--output`.
+/// Precondition: Two input archives exist.
+/// Action: Run concat without `--output` and with `--overwrite`.
+/// Expectation: Parsing fails and neither input archive is modified.
 #[test]
-fn legacy_first_file_destination_warns_but_works() {
+fn missing_output_does_not_modify_inputs() {
     setup();
-    let _ = fs::remove_dir_all("concat_legacy");
-    create_fixture("concat_legacy", "a", b"a-content");
-    let before = fs::read("concat_legacy/a.pna").unwrap();
+    let _ = fs::remove_dir_all("concat_missing_output");
+    create_fixture("concat_missing_output", "a", b"a-content");
+    create_fixture("concat_missing_output", "b", b"b-content");
+    let a = fs::read("concat_missing_output/a.pna").unwrap();
+    let b = fs::read("concat_missing_output/b.pna").unwrap();
 
     cargo_bin_cmd!("pna")
         .args([
             "concat",
             "-f",
-            "concat_legacy/out.pna",
+            "concat_missing_output/a.pna",
             "-f",
-            "concat_legacy/a.pna",
+            "concat_missing_output/b.pna",
+            "--overwrite",
         ])
         .assert()
-        .success()
-        .stderr(contains("--output"));
+        .code(2)
+        .stderr(contains("--output <OUTPUT>"));
 
-    let mut seen = HashSet::new();
-    archive::for_each_entry("concat_legacy/out.pna", |entry| {
-        seen.insert(entry.header().path().to_string());
-    })
-    .unwrap();
-    assert!(
-        seen.iter().any(|p| p.ends_with("a")),
-        "legacy destination must contain the input: {seen:?}"
-    );
-    assert_eq!(
-        fs::read("concat_legacy/a.pna").unwrap(),
-        before,
-        "input archive must be untouched"
-    );
+    assert_eq!(fs::read("concat_missing_output/a.pna").unwrap(), a);
+    assert_eq!(fs::read("concat_missing_output/b.pna").unwrap(), b);
 }

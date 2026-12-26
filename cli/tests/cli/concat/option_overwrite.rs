@@ -1,5 +1,6 @@
 use crate::utils::{EmbedExt, TestResources, setup};
 use assert_cmd::cargo::cargo_bin_cmd;
+use predicates::str::contains;
 use std::fs;
 
 /// Precondition: Output file already exists.
@@ -18,7 +19,7 @@ fn concat_with_overwrite_succeeds() {
     cmd.args([
         "concat",
         "--overwrite",
-        "-f",
+        "--output",
         "concat_overwrite_yes/output.pna",
         "-f",
         "concat_overwrite_yes/zstd.pna",
@@ -45,11 +46,16 @@ fn concat_without_overwrite_fails() {
     let mut cmd = cargo_bin_cmd!("pna");
     cmd.args([
         "concat",
-        "-f",
+        "--output",
         "concat_overwrite_no/output.pna",
         "-f",
         "concat_overwrite_no/zstd.pna",
     ])
     .assert()
-    .failure();
+    .failure()
+    .stderr(contains("already exists"));
+    assert_eq!(
+        fs::read("concat_overwrite_no/output.pna").unwrap(),
+        b"existing content"
+    );
 }
