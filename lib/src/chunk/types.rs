@@ -316,20 +316,13 @@ impl ChunkType {
 impl Debug for ChunkType {
     #[inline]
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        struct DebugType([u8; 4]);
-
-        impl Debug for DebugType {
-            #[inline]
-            fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        f.debug_struct("ChunkType")
+            .field_with("type", |f| {
                 for &c in &self.0[..] {
                     write!(f, "{}", char::from(c).escape_debug())?;
                 }
                 Ok(())
-            }
-        }
-
-        f.debug_struct("ChunkType")
-            .field("type", &DebugType(self.0))
+            })
             .field("critical", &self.is_critical())
             .field("private", &self.is_private())
             .field("reserved", &self.is_set_reserved())
