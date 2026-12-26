@@ -17,7 +17,7 @@ use crate::{
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum, ValueHint};
 use log::{Level, LevelFilter};
 use pna::{HashAlgorithm, KdfCostLimits};
-use std::{io, path::PathBuf};
+use std::{io, path::PathBuf, sync::OnceLock};
 pub(crate) use value::*;
 
 #[derive(Parser, Clone, Debug)]
@@ -56,16 +56,9 @@ impl GlobalArgs {
     }
 }
 
+static CACHED_UMASK: OnceLock<u16> = OnceLock::new();
+
 /// Runtime context for command execution.
-///
-/// This struct contains [`GlobalArgs`] and adds computed values that must be
-/// initialized early in the process lifecycle (before spawning threads).
-///
-/// # Thread Safety
-///
-/// `GlobalContext` should be created before any parallel processing.
-/// The umask is captured at construction time to minimize exposure to the
-/// inherent race window in umask reading.
 #[derive(Debug)]
 pub(crate) struct GlobalContext {
     args: GlobalArgs,
@@ -74,13 +67,12 @@ pub(crate) struct GlobalContext {
 }
 
 impl GlobalContext {
-    /// Creates a new execution context, capturing runtime values.
-    ///
-    /// This MUST be called before spawning any threads that may create files,
-    /// as umask reading involves a brief race window.
+    /// Capture the process umask before starting workers unless it was
+    /// already cached by [`Cli::cache_umask`].
     pub(crate) fn new(args: GlobalArgs) -> Self {
+        let mask = CACHED_UMASK.get().copied().unwrap_or_else(current_umask);
         Self {
-            umask: Umask::new(current_umask()),
+            umask: Umask::new(mask),
             is_root: is_running_as_root(),
             args,
         }
@@ -112,6 +104,14 @@ impl GlobalContext {
 }
 
 impl Cli {
+    /// Capture a fixed umask for all subsequent in-process command executions.
+    /// Call before any threads create files or spawn children. Without this
+    /// opt-in, each execution reads the current process umask.
+    #[doc(hidden)]
+    pub fn cache_umask() {
+        CACHED_UMASK.get_or_init(current_umask);
+    }
+
     pub fn init_logger(&self) -> io::Result<()> {
         let level = self.global.verbosity.log_level_filter();
         let base = fern::Dispatch::new();
@@ -445,11 +445,15 @@ mod tests {
         assert_eq!(ctr.mode(), pna::CipherMode::CTR);
     }
 
+    fn test_context(args: GlobalArgs) -> GlobalContext {
+        CACHED_UMASK.get_or_init(|| 0o027);
+        GlobalContext::new(args)
+    }
+
     #[test]
-    fn context_captures_umask() {
-        let args = GlobalArgs::default();
-        let ctx = GlobalContext::new(args);
-        assert!(ctx.umask().apply(0o777) <= 0o777);
+    fn context_uses_cached_umask() {
+        let ctx = test_context(GlobalArgs::default());
+        assert_eq!(ctx.umask().apply(0o777), 0o750);
     }
 
     #[test]
@@ -458,7 +462,7 @@ mod tests {
             unstable: true,
             ..Default::default()
         };
-        let ctx = GlobalContext::new(args);
+        let ctx = test_context(args);
         assert!(ctx.unstable());
     }
 
@@ -470,15 +474,15 @@ mod tests {
             },
             ..Default::default()
         };
-        let ctx = GlobalContext::new(args);
+        let ctx = test_context(args);
         assert_eq!(ctx.color(), ColorChoice::Never);
     }
 
     #[test]
     fn is_root_returns_consistent_result() {
         let args = GlobalArgs::default();
-        let ctx1 = GlobalContext::new(args.clone());
-        let ctx2 = GlobalContext::new(args);
+        let ctx1 = test_context(args.clone());
+        let ctx2 = test_context(args);
         assert_eq!(ctx1.is_root(), ctx2.is_root());
     }
 

@@ -88,7 +88,7 @@ jobs:
           restore-keys: "${{ matrix.os }}-${{ steps.install_rust.outputs.version }}"
       - name: run test
         run: |
-          cargo hack test --locked --release --feature-powerset --exclude-features wasm --exclude portable-network-archive-fuzz --exclude xtask -- --test-threads=1
+          cargo hack test --locked --release --feature-powerset --exclude-features wasm --exclude portable-network-archive-fuzz --exclude xtask
         env:
           RUST_BACKTRACE: 1
           PNA_TEST_REQUIRE: ${{ startsWith(matrix.os, 'windows') && 'birthtime,mtime_nanos,local_account,xattr' || 'birthtime,mtime_nanos,xattr,nodump,chmod,setuid,unprivileged' }}
