@@ -244,22 +244,21 @@ fn list_recursive_vs_no_recursive() {
         .clone();
 
     // Recursive should have more entries
-    let recursive_lines: Vec<&str> = std::str::from_utf8(&output_recursive)
+    let recursive_line_count = std::str::from_utf8(&output_recursive)
         .unwrap()
         .lines()
-        .collect();
-    let no_recursive_lines: Vec<&str> = std::str::from_utf8(&output_no_recursive)
+        .count();
+    let no_recursive_line_count = std::str::from_utf8(&output_no_recursive)
         .unwrap()
         .lines()
-        .collect();
+        .count();
 
     assert!(
-        recursive_lines.len() > no_recursive_lines.len(),
+        recursive_line_count > no_recursive_line_count,
         "recursive should match more entries than no-recursive"
     );
     assert_eq!(
-        no_recursive_lines.len(),
-        1,
+        no_recursive_line_count, 1,
         "no-recursive should match exactly 1 entry"
     );
 }
