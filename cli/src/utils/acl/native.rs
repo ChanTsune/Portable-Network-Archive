@@ -3,33 +3,30 @@ use std::{io, path::Path};
 
 #[cfg(target_os = "macos")]
 mod darwin;
-#[cfg(all(feature = "acl", target_os = "freebsd"))]
+#[cfg(target_os = "freebsd")]
 mod freebsd;
-#[cfg(all(feature = "acl", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 mod linux;
-#[cfg(all(feature = "acl", windows))]
+#[cfg(windows)]
 mod windows;
 
 #[cfg(target_os = "macos")]
 pub(crate) use darwin::capture;
-#[cfg(all(feature = "acl", target_os = "freebsd"))]
+#[cfg(target_os = "freebsd")]
 pub(crate) use freebsd::capture;
-#[cfg(all(feature = "acl", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(crate) use linux::capture;
-#[cfg(all(feature = "acl", windows))]
+#[cfg(windows)]
 pub(crate) use windows::capture;
 
 pub(crate) fn supports(acl: &AclChunk) -> bool {
     use pna::acl::*;
     acl.is_supported()
         && match acl.format_id() {
-            POSIX1E => cfg!(all(
-                feature = "acl",
-                any(target_os = "linux", target_os = "freebsd")
-            )),
-            NFS4 => cfg!(all(feature = "acl", target_os = "freebsd")),
+            POSIX1E => cfg!(any(target_os = "linux", target_os = "freebsd")),
+            NFS4 => cfg!(target_os = "freebsd"),
             DARWIN => cfg!(target_os = "macos"),
-            WINDOWS_NT => cfg!(all(feature = "acl", windows)),
+            WINDOWS_NT => cfg!(windows),
             _ => false,
         }
 }
@@ -37,18 +34,17 @@ pub(crate) fn supports(acl: &AclChunk) -> bool {
 pub(crate) fn restore(path: &Path, follow_links: bool, acl: &AclChunk) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     return darwin::restore(path, follow_links, acl);
-    #[cfg(all(feature = "acl", target_os = "freebsd"))]
+    #[cfg(target_os = "freebsd")]
     return freebsd::restore(path, follow_links, acl);
-    #[cfg(all(feature = "acl", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     return linux::restore(path, follow_links, acl);
-    #[cfg(all(feature = "acl", windows))]
+    #[cfg(windows)]
     return windows::restore(path, follow_links, acl);
     #[cfg(not(any(
         target_os = "macos",
-        all(
-            feature = "acl",
-            any(target_os = "linux", target_os = "freebsd", windows)
-        )
+        target_os = "linux",
+        target_os = "freebsd",
+        windows
     )))]
     {
         let _ = (path, follow_links, acl);
@@ -56,7 +52,7 @@ pub(crate) fn restore(path: &Path, follow_links: bool, acl: &AclChunk) -> io::Re
     }
 }
 
-#[cfg(not(any(target_os = "macos", all(feature = "acl", windows))))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn unsupported(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, reason)
 }

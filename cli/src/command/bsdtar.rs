@@ -276,7 +276,7 @@ pub(crate) struct BsdtarCommand {
         visible_aliases = ["no-keep-acl", "no-acls"],
         requires = "unstable",
         help_heading = "Unstable Options",
-        help = "Do not archive ACLs. This is the inverse option of --preserve-acls"
+        help = "Skip separate ACL chunks. --mac-metadata still preserves ACLs in AppleDouble"
     )]
     no_keep_acl: bool,
     #[arg(
@@ -869,7 +869,7 @@ impl ExtractionPermissionStrategyResolver {
             mode_strategy,
             owner_strategy,
             XattrStrategy::from_flag(!self.no_keep_xattr && (self.keep_xattr || p_enables)),
-            AclStrategy::from_flags(self.keep_acl || p_enables, self.no_keep_acl),
+            AclStrategy::from_flag(!self.no_keep_acl && (self.keep_acl || p_enables)),
             FflagsStrategy::from_flags(self.keep_fflags || p_enables, self.no_keep_fflags),
             MacMetadataStrategy::from_flags(self.mac_metadata || p_enables, self.no_mac_metadata),
         )
@@ -995,7 +995,7 @@ fn run_create_archive(args: BsdtarCommand) -> anyhow::Result<()> {
         mode_strategy,
         owner_strategy,
         xattr_strategy: XattrStrategy::from_flag(!args.no_keep_xattr),
-        acl_strategy: AclStrategy::from_flags(args.keep_acl, args.no_keep_acl),
+        acl_strategy: AclStrategy::from_flag(!args.no_keep_acl && args.keep_acl),
         fflags_strategy: FflagsStrategy::from_flags(args.keep_fflags, args.no_keep_fflags),
         mac_metadata_strategy: MacMetadataStrategy::from_flags(
             args.mac_metadata,
@@ -1323,7 +1323,7 @@ fn run_append(args: BsdtarCommand) -> anyhow::Result<()> {
         mode_strategy,
         owner_strategy,
         xattr_strategy: XattrStrategy::from_flag(!args.no_keep_xattr),
-        acl_strategy: AclStrategy::from_flags(args.keep_acl, args.no_keep_acl),
+        acl_strategy: AclStrategy::from_flag(!args.no_keep_acl && args.keep_acl),
         fflags_strategy: FflagsStrategy::from_flags(args.keep_fflags, args.no_keep_fflags),
         mac_metadata_strategy: MacMetadataStrategy::from_flags(
             args.mac_metadata,
@@ -1495,7 +1495,7 @@ fn run_update(args: BsdtarCommand, umask: Umask) -> anyhow::Result<()> {
         mode_strategy,
         owner_strategy,
         xattr_strategy: XattrStrategy::from_flag(!args.no_keep_xattr),
-        acl_strategy: AclStrategy::from_flags(args.keep_acl, args.no_keep_acl),
+        acl_strategy: AclStrategy::from_flag(!args.no_keep_acl && args.keep_acl),
         fflags_strategy: FflagsStrategy::from_flags(args.keep_fflags, args.no_keep_fflags),
         mac_metadata_strategy: MacMetadataStrategy::from_flags(
             args.mac_metadata,

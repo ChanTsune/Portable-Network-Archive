@@ -142,7 +142,7 @@ pub(crate) mod copyfile {
             source_path,
             &temp_file,
             std::ptr::null_mut(),
-            nofollow | COPYFILE_XATTR | COPYFILE_PACK,
+            nofollow | COPYFILE_ACL | COPYFILE_XATTR | COPYFILE_PACK,
         )?;
 
         // Read the AppleDouble data
@@ -152,11 +152,7 @@ pub(crate) mod copyfile {
     }
 
     /// Unpacks AppleDouble data and applies metadata to the target file.
-    pub fn unpack_apple_double(
-        apple_double_data: &[u8],
-        target_path: &Path,
-        restore_acl: bool,
-    ) -> io::Result<()> {
+    pub fn unpack_apple_double(apple_double_data: &[u8], target_path: &Path) -> io::Result<()> {
         // Write AppleDouble data to a temporary file
         let temp_dir = std::env::temp_dir();
         let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -174,10 +170,7 @@ pub(crate) mod copyfile {
             &temp_file,
             target_path,
             std::ptr::null_mut(),
-            COPYFILE_NOFOLLOW
-                | COPYFILE_XATTR
-                | COPYFILE_UNPACK
-                | if restore_acl { COPYFILE_ACL } else { 0 },
+            COPYFILE_NOFOLLOW | COPYFILE_ACL | COPYFILE_XATTR | COPYFILE_UNPACK,
         )?;
         drop(clean);
         Ok(())

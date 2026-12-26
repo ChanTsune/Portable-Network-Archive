@@ -161,32 +161,13 @@ impl XattrStrategy {
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub(crate) enum AclStrategy {
-    Default,
     Never,
     Always,
 }
 
 impl AclStrategy {
     pub(crate) const fn from_flag(preserve: bool) -> Self {
-        Self::from_flags(preserve, false)
-    }
-
-    pub(crate) const fn from_flags(preserve: bool, no_preserve: bool) -> Self {
-        if no_preserve {
-            Self::Never
-        } else if preserve {
-            Self::Always
-        } else {
-            Self::Default
-        }
-    }
-
-    pub(crate) const fn preserves(self, mac_metadata: MacMetadataStrategy) -> bool {
-        match self {
-            Self::Never => false,
-            Self::Always if cfg!(feature = "acl") => true,
-            _ => cfg!(target_os = "macos") && matches!(mac_metadata, MacMetadataStrategy::Always),
-        }
+        if preserve { Self::Always } else { Self::Never }
     }
 }
 
@@ -209,14 +190,13 @@ impl FflagsStrategy {
 }
 
 /// Strategy for handling macOS metadata in AppleDouble format.
-/// When enabled, creates `._` prefixed entries containing AppleDouble data
-/// (extended attributes, ACLs, resource forks) for each file with Mac metadata.
+/// The `maMd` chunk carries extended attributes, ACLs and resource forks.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub(crate) enum MacMetadataStrategy {
-    /// Do not create AppleDouble entries (default)
+    /// Skip AppleDouble metadata (default)
     #[default]
     Never,
-    /// Create AppleDouble entries for files with Mac metadata (macOS only)
+    /// Preserve AppleDouble metadata (macOS only)
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Always,
 }
@@ -1190,23 +1170,18 @@ pub(crate) fn collect_extra_chunks(
 ) -> io::Result<Vec<pna::RawChunk>> {
     let mut chunks = Vec::new();
 
-    #[cfg(not(feature = "acl"))]
-    if matches!(keep_options.acl_strategy, AclStrategy::Always) {
+    if let AclStrategy::Always = keep_options.acl_strategy {
+        #[cfg(not(feature = "acl"))]
         log::warn!("Please enable `acl` feature and rebuild and install pna.");
-    }
-    #[cfg(any(feature = "acl", target_os = "macos"))]
-    let keep_acl = keep_options
-        .acl_strategy
-        .preserves(keep_options.mac_metadata_strategy);
-
-    #[cfg(any(
-        target_os = "macos",
-        all(
+        #[cfg(all(
             feature = "acl",
-            any(target_os = "linux", target_os = "freebsd", windows)
-        )
-    ))]
-    if keep_acl {
+            any(
+                target_os = "macos",
+                target_os = "linux",
+                target_os = "freebsd",
+                windows
+            )
+        ))]
         match utils::acl::native::capture(path, !meta.file_type().is_symlink()) {
             Ok(Some(acl)) => chunks.push(acl.into_raw_chunk()),
             Ok(None) => {}
@@ -1215,17 +1190,15 @@ pub(crate) fn collect_extra_chunks(
             }
             Err(e) => return Err(e),
         }
-    }
-    #[cfg(all(
-        feature = "acl",
-        not(any(
-            target_os = "macos",
-            target_os = "linux",
-            target_os = "freebsd",
-            windows
-        ))
-    ))]
-    if keep_acl {
+        #[cfg(all(
+            feature = "acl",
+            not(any(
+                target_os = "macos",
+                target_os = "linux",
+                target_os = "freebsd",
+                windows
+            ))
+        ))]
         log::warn!("ACL support is not available in this build.");
     }
     if let FflagsStrategy::Always = keep_options.fflags_strategy {
@@ -1246,7 +1219,7 @@ pub(crate) fn collect_extra_chunks(
             Err(e) => return Err(e),
         }
     }
-    // macOS metadata (AppleDouble) - packs xattrs and resource forks.
+    // AppleDouble includes the ACL independently of the separate ACL chunk.
     #[cfg(target_os = "macos")]
     if let MacMetadataStrategy::Always = keep_options.mac_metadata_strategy {
         let follow_links = !meta.file_type().is_symlink();

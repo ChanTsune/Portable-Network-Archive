@@ -1586,7 +1586,7 @@ bsdtar-like CLI semantics for PNA archives
 * `--preserve-acls` [aliases: `keep-acl`, `acls`] — Preserve ACLs
 
   Default value: `false`
-* `--no-preserve-acls` [aliases: `no-keep-acl`, `no-acls`] — Do not archive ACLs. This is the inverse option of --preserve-acls
+* `--no-preserve-acls` [aliases: `no-keep-acl`, `no-acls`] — Skip separate ACL chunks. --mac-metadata still preserves ACLs in AppleDouble
 
   Default value: `false`
 * `--preserve-fflags` [aliases: `keep-fflags`, `fflags`] — Archiving the file flags of the files

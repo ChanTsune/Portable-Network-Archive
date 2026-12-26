@@ -1633,71 +1633,25 @@ where
     }
     // On macOS, AppleDouble restoration carries its xattrs.
     #[cfg(target_os = "macos")]
-    let skip_xattr_acl = matches!(
+    let skip_xattr = matches!(
         keep_options.mac_metadata_strategy,
         MacMetadataStrategy::Always
     ) && item.mac_metadata().is_some();
     #[cfg(not(target_os = "macos"))]
-    let skip_xattr_acl = false;
+    let skip_xattr = false;
 
-    if !cfg!(windows)
-        && !skip_xattr_acl
-        && matches!(keep_options.xattr_strategy, XattrStrategy::Always)
+    if !cfg!(windows) && !skip_xattr && matches!(keep_options.xattr_strategy, XattrStrategy::Always)
     {
         restore_xattrs(path, item.metadata().xattrs(), item.header().data_kind())?;
     }
-    let wants_acl = keep_options
-        .acl_strategy
-        .preserves(keep_options.mac_metadata_strategy);
-    let acl = if wants_acl { item.acl_chunk()? } else { None };
-    let use_native = acl.as_ref().is_some_and(utils::acl::native::supports);
-    let follow_links = item.header().data_kind() != DataKind::SYMBOLIC_LINK;
-    if let Some(acl) = acl.as_ref().filter(|_| use_native) {
-        match utils::acl::native::restore(path, follow_links, acl) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
-                log::warn!("Cannot restore ACL for '{}': {e}", path.display());
-            }
-            Err(e) => return Err(e),
-        }
-    } else {
-        #[cfg(feature = "acl")]
-        if wants_acl && !skip_xattr_acl {
-            restore_acls(path, item.acl()?, keep_options.acl_strategy, follow_links)?;
-        }
-        #[cfg(not(feature = "acl"))]
-        if matches!(keep_options.acl_strategy, AclStrategy::Always) {
-            log::warn!("Please enable `acl` feature and rebuild and install pna.");
-        }
-    }
-    if let FflagsStrategy::Always = keep_options.fflags_strategy {
-        let flags = item.fflags();
-        if !flags.is_empty() {
-            match utils::fs::set_flags(path, &flags) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
-                    log::warn!(
-                        "File flags are not supported on filesystem for '{}': {}",
-                        path.display(),
-                        e
-                    );
-                }
-                Err(e) => return Err(e),
-            }
-        }
-    }
-    // Older AppleDouble metadata may also contain an ACL.
+    // Apply AppleDouble first so an explicitly requested ACL chunk takes precedence.
     #[cfg(target_os = "macos")]
     if matches!(
         keep_options.mac_metadata_strategy,
         MacMetadataStrategy::Always
     ) && let Some(apple_double_data) = item.mac_metadata()
     {
-        match utils::os::unix::fs::copyfile::unpack_apple_double(
-            apple_double_data,
-            path,
-            !use_native,
-        ) {
+        match utils::os::unix::fs::copyfile::unpack_apple_double(apple_double_data, path) {
             Ok(()) => {
                 log::debug!("Unpacked macOS metadata for '{}'", path.display());
             }
@@ -1721,32 +1675,61 @@ where
             path.display()
         );
     }
+    if let AclStrategy::Always = keep_options.acl_strategy {
+        #[cfg(not(feature = "acl"))]
+        log::warn!("Please enable `acl` feature and rebuild and install pna.");
+        #[cfg(feature = "acl")]
+        {
+            let follow_links = item.header().data_kind() != DataKind::SYMBOLIC_LINK;
+            if let Some(acl) = item.acl_chunk()?.filter(utils::acl::native::supports) {
+                match utils::acl::native::restore(path, follow_links, &acl) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                        log::warn!("Cannot restore ACL for '{}': {e}", path.display());
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else {
+                restore_legacy_acls(path, item.acl()?, follow_links)?;
+            }
+        }
+    }
+    if let FflagsStrategy::Always = keep_options.fflags_strategy {
+        let flags = item.fflags();
+        if !flags.is_empty() {
+            match utils::fs::set_flags(path, &flags) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+                    log::warn!(
+                        "File flags are not supported on filesystem for '{}': {}",
+                        path.display(),
+                        e
+                    );
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
     Ok(())
 }
 
-/// Restore POSIX/Windows ACLs on a filesystem path when ACL preservation is enabled.
+/// Restore legacy ACLs on a filesystem path.
 ///
-/// When `acl_strategy` is `AclStrategy::Always`, selects the ACL entries matching the current
-/// platform when such entries are present; otherwise uses the first available platform-tagged
-/// ACL set, and applies them to `path`. Empty ACL lists are ignored.
+/// Prefers the current platform’s ACL and falls back to the first available
+/// platform-tagged ACL. Empty ACL lists are ignored.
 ///
 /// On platforms without ACL support, this emits a warning and returns successfully.
 /// On supported platforms, if the target filesystem does not support ACLs (e.g., FAT32),
 /// a warning is logged for that path and the operation continues.
 #[cfg(feature = "acl")]
-fn restore_acls(
-    path: &Path,
-    acls: Acls,
-    acl_strategy: AclStrategy,
-    follow_links: bool,
-) -> io::Result<()> {
+fn restore_legacy_acls(path: &Path, acls: Acls, follow_links: bool) -> io::Result<()> {
     #[cfg(any(
         target_os = "linux",
         target_os = "freebsd",
         target_os = "macos",
         windows
     ))]
-    if let AclStrategy::Always = acl_strategy {
+    {
         use crate::chunk::{AcePlatform, Acl};
         use itertools::Itertools;
 
@@ -1779,9 +1762,7 @@ fn restore_acls(
         target_os = "macos",
         windows
     )))]
-    if let AclStrategy::Always = acl_strategy {
-        log::warn!("Currently acl is not supported on this platform.");
-    }
+    log::warn!("Currently acl is not supported on this platform.");
     Ok(())
 }
 

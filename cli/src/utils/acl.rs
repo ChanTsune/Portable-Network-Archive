@@ -1,4 +1,5 @@
 pub(crate) mod legacy;
+#[cfg(feature = "acl")]
 pub(crate) mod native;
 
 #[cfg(all(
