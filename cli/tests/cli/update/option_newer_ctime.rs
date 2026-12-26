@@ -11,7 +11,7 @@ use std::{
 };
 
 /// Precondition: An archive contains a file.
-/// Action: Recreate files with different ctimes, run `pna experimental update` with `--newer-ctime`.
+/// Action: Recreate files with different ctimes, run `pna update` with `--newer-ctime`.
 /// Expectation: Only files with ctime newer than threshold are updated in the archive.
 /// Note: This test requires filesystem support for creation time (birth time).
 #[test]
@@ -62,7 +62,6 @@ fn update_with_newer_ctime() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "--newer-ctime",
         &format!("@{boundary_secs}"),

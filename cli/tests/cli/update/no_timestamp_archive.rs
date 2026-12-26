@@ -9,7 +9,7 @@ use std::{
 };
 
 /// Precondition: An archive created with `--no-keep-timestamp` (entries have no mtime).
-/// Action: Modify a file and run `pna experimental update` with `--no-keep-timestamp`.
+/// Action: Modify a file and run `pna update` with `--no-keep-timestamp`.
 /// Expectation: Under append-only update semantics, the original entry remains
 ///   and a fresh copy with the modified content is appended; the latest copy
 ///   reflects the modification.
@@ -60,7 +60,6 @@ fn update_no_timestamp_archive_always_updates() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         "update_no_ts_always/archive.pna",
@@ -100,7 +99,7 @@ fn update_no_timestamp_archive_always_updates() {
 }
 
 /// Precondition: An archive created with `--no-keep-timestamp` (entries have no mtime).
-/// Action: Delete a source file and run `pna experimental update --sync`.
+/// Action: Delete a source file and run `pna update --sync`.
 /// Expectation: Deleted file is removed from archive; remaining entries preserved.
 #[test]
 fn update_no_timestamp_archive_with_sync() {
@@ -138,7 +137,6 @@ fn update_no_timestamp_archive_with_sync() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         "update_no_ts_sync/archive.pna",
@@ -168,7 +166,7 @@ fn update_no_timestamp_archive_with_sync() {
 }
 
 /// Precondition: An archive created with `--no-keep-timestamp` (entries have no mtime).
-/// Action: Run `pna experimental update` with `--keep-timestamp`.
+/// Action: Run `pna update` with `--keep-timestamp`.
 /// Expectation: Under append-only update semantics, the original mtime-less
 ///   entries are preserved while newly appended copies acquire mtime from the
 ///   filesystem.
@@ -205,7 +203,6 @@ fn update_no_timestamp_archive_gains_mtime_with_keep_timestamp() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         "update_no_ts_gains_mtime/archive.pna",
@@ -237,7 +234,7 @@ fn update_no_timestamp_archive_gains_mtime_with_keep_timestamp() {
 }
 
 /// Precondition: An archive created with `--no-keep-timestamp` (entries have no mtime).
-/// Action: Run `pna experimental update` with `--no-keep-timestamp`.
+/// Action: Run `pna update` with `--no-keep-timestamp`.
 /// Expectation: All re-archived entries have no mtime.
 #[test]
 fn update_no_timestamp_archive_stays_without_mtime() {
@@ -262,7 +259,6 @@ fn update_no_timestamp_archive_stays_without_mtime() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         "update_no_ts_stays/archive.pna",
@@ -287,7 +283,7 @@ fn update_no_timestamp_archive_stays_without_mtime() {
 }
 
 /// Precondition: An archive created with `--keep-timestamp` (entries have mtime).
-/// Action: Modify a file, run `pna experimental update` with `--no-keep-timestamp`.
+/// Action: Modify a file, run `pna update` with `--no-keep-timestamp`.
 /// Expectation: Under append-only update semantics, the original mtimed copy
 ///   of the modified file is preserved and a fresh mtime-less copy is appended;
 ///   unmodified entries pass through with original mtime unchanged.
@@ -341,7 +337,6 @@ fn update_timestamped_archive_loses_mtime_with_no_keep_timestamp() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "-f",
         "update_ts_loses_mtime/archive.pna",

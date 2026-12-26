@@ -17,7 +17,7 @@ fn extract_single_entry(path: &str, name: &str) -> io::Result<Option<NormalEntry
 }
 
 /// Precondition: Archive contains an entry without mtime (mTIM chunk omitted).
-/// Action: Run `pna experimental update` without `--missing-time`.
+/// Action: Run `pna update` without `--missing-time`.
 /// Expectation: Default `include` policy treats mtime-missing entries as stale,
 /// so under append-only update semantics a fresh copy with the modified content
 /// is appended; the latest copy of the entry holds `"new content"`.
@@ -59,18 +59,10 @@ fn update_default_mtime_missing_still_updates() {
     fs::write(source, "new content").unwrap();
 
     // Default behavior: no `--missing-time` flag.
-    cli::Cli::try_parse_from([
-        "pna",
-        "--quiet",
-        "experimental",
-        "update",
-        "-f",
-        archive_path,
-        source,
-    ])
-    .unwrap()
-    .execute()
-    .unwrap();
+    cli::Cli::try_parse_from(["pna", "--quiet", "update", "-f", archive_path, source])
+        .unwrap()
+        .execute()
+        .unwrap();
 
     // Append-only: collect every copy of the entry and verify the latest one
     // reflects the modified content.
@@ -96,7 +88,7 @@ fn update_default_mtime_missing_still_updates() {
 }
 
 /// Precondition: Archive contains an entry without mtime.
-/// Action: Run `pna experimental update --missing-time=exclude` on its own
+/// Action: Run `pna update --missing-time=exclude` on its own
 /// (no time-filter flag). The staleness judgment fires for every entry
 /// regardless of time-filter flags, so the missing-time policy takes effect.
 /// Expectation: The entry is kept (pass-through) because `exclude` treats mtime-missing
@@ -142,7 +134,6 @@ fn update_missing_time_exclude_keeps_entry() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "--unstable",
         "--missing-time=exclude",
@@ -172,7 +163,7 @@ fn update_missing_time_exclude_keeps_entry() {
 }
 
 /// Precondition: Archive contains an entry without mtime.
-/// Action: Run `pna experimental update --missing-time=epoch`.
+/// Action: Run `pna update --missing-time=epoch`.
 /// Expectation: The entry is treated as infinitely old and re-archived; the
 /// latest copy holds the modified content.
 #[test]
@@ -203,7 +194,6 @@ fn update_missing_time_epoch_updates_entry() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "--unstable",
         "--missing-time=epoch",
@@ -236,7 +226,7 @@ fn update_missing_time_epoch_updates_entry() {
 }
 
 /// Precondition: Archive contains an entry without mtime.
-/// Action: Run `pna experimental update --missing-time=<far future datetime>`.
+/// Action: Run `pna update --missing-time=<far future datetime>`.
 /// Expectation: The entry is treated as newer than the filesystem copy and kept.
 #[test]
 fn update_missing_time_future_datetime_keeps_entry() {
@@ -266,7 +256,6 @@ fn update_missing_time_future_datetime_keeps_entry() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "--unstable",
         "--missing-time=@4102444800",
@@ -295,14 +284,13 @@ fn update_missing_time_future_datetime_keeps_entry() {
 }
 
 /// Precondition: None.
-/// Action: Parse `pna experimental update --missing-time=exclude` without `--unstable`.
+/// Action: Parse `pna update --missing-time=exclude` without `--unstable`.
 /// Expectation: Argument parsing fails.
 #[test]
 fn update_missing_time_requires_unstable() {
     assert!(
         cli::Cli::try_parse_from([
             "pna",
-            "experimental",
             "update",
             "--missing-time=exclude",
             "-f",

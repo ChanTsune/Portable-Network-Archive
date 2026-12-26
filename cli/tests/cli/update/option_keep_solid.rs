@@ -8,7 +8,7 @@ const DURATION_24_HOURS: time::Duration = time::Duration::from_secs(24 * 60 * 60
 
 /// Precondition: A solid mode archive exists and a source file is modified
 /// with a newer mtime.
-/// Action: Run `pna experimental update` with `--keep-solid`.
+/// Action: Run `pna update` with `--keep-solid`.
 /// Expectation: The solid group is preserved as a solid entry and the updated
 /// file is appended as a normal entry (mixed mode archive). The entry path set
 /// is unchanged and extraction yields the updated content.
@@ -52,7 +52,6 @@ fn update_with_keep_solid() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "--keep-solid",
         "-f",
@@ -116,7 +115,7 @@ fn update_with_keep_solid() {
 
 /// Precondition: A solid mode archive exists and a source file is deleted
 /// from disk.
-/// Action: Run `pna experimental update` with `--keep-solid` and `--sync`.
+/// Action: Run `pna update` with `--keep-solid` and `--sync`.
 /// Expectation: The entry whose file is missing on disk is pruned from inside
 /// the solid group, and the result remains a single solid entry.
 #[test]
@@ -151,7 +150,6 @@ fn update_with_keep_solid_and_sync() {
     cli::Cli::try_parse_from([
         "pna",
         "--quiet",
-        "experimental",
         "update",
         "--keep-solid",
         "--sync",
