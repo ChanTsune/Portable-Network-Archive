@@ -416,7 +416,9 @@ impl TableRow {
             ) {
                 (Encryption::NO, _) => "-".into(),
                 (encryption, cipher_mode) => {
-                    format!("{encryption:?}({cipher_mode:?})").to_ascii_lowercase()
+                    let mut s = format!("{encryption:?}({cipher_mode:?})");
+                    s.make_ascii_lowercase();
+                    s
                 }
             },
             compression: match (
@@ -425,8 +427,16 @@ impl TableRow {
             ) {
                 (Compression::NO, None) => "-".into(),
                 (Compression::NO, Some(_)) => "-(solid)".into(),
-                (method, None) => format!("{method:?}").to_ascii_lowercase(),
-                (method, Some(_)) => format!("{method:?}(solid)").to_ascii_lowercase(),
+                (method, None) => {
+                    let mut s = format!("{method:?}");
+                    s.make_ascii_lowercase();
+                    s
+                }
+                (method, Some(_)) => {
+                    let mut s = format!("{method:?}(solid)");
+                    s.make_ascii_lowercase();
+                    s
+                }
             },
             ownership: crate::ext::ResolvedOwnership::from_metadata(metadata),
             raw_size: metadata.raw_file_size(),
