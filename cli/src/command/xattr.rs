@@ -13,7 +13,7 @@ use crate::{
     utils::GlobPatterns,
 };
 use base64::Engine;
-use bstr::{ByteSlice, io::BufReadExt};
+use bstr::io::BufReadExt;
 use clap::{ArgAction, ArgGroup, Parser, ValueEnum, ValueHint};
 use indexmap::IndexMap;
 use pna::{ExtendedAttribute, NormalEntry, XattrName, XattrValue};
@@ -425,8 +425,7 @@ fn parse_dump(reader: impl io::BufRead) -> io::Result<Dump> {
                 flags = Some(u8::from_str_radix(hex, 16).map_err(|_| io::ErrorKind::InvalidData)?);
                 continue;
             }
-            // TODO: use slice::split_once when it is stabilized.
-            if let Some((key, value)) = line.split_once_str("=") {
+            if let Some((key, value)) = line.split_once(|&b| b == b'=') {
                 let key = String::from_utf8(key.into())
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
                 let value = Value::try_from(value)
