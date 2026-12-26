@@ -142,6 +142,11 @@ where
     R: Read,
     AesGcm<C, U12>: KeyInit + AeadInOut + AeadCore<NonceSize = U12>,
 {
+    #[inline]
+    pub(super) fn into_inner(self) -> R {
+        self.r
+    }
+
     pub(crate) fn new(reader: R, k_stream: &StreamKey, header: &StreamHeader) -> Self {
         Self {
             r: reader,

@@ -7,6 +7,7 @@ mod signature;
 use crate::{Chunk, ChunkType};
 use std::io;
 
+pub(crate) use chunk::{ChunkBody, read_chunk_header};
 pub use chunk::{read_chunk, skip_chunk, write_chunk};
 pub use chunks::read_chunks;
 pub use signature::{is_pna, read_signature};
