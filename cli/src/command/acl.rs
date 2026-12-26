@@ -103,19 +103,19 @@ pub(crate) struct SetAclCommand {
     #[command(flatten)]
     files: FileOperands,
     #[arg(long, help = "Set the ACL on the specified file.")]
-    set: Option<AclEntries>,
+    set: Option<AclArgument>,
     #[arg(
         short = 'm',
         long,
         help = "Modify the ACL on the specified file. New entries will be added, and existing entries will be modified according to the entries argument."
     )]
-    modify: Option<AclEntries>,
+    modify: Option<AclArgument>,
     #[arg(
         short = 'x',
         long,
         help = "Remove the ACL entries specified there from the access or default ACLs of the specified files."
     )]
-    remove: Option<AclEntries>,
+    remove: Option<AclArgument>,
     #[arg(
         long,
         help = "Target ACL platform",
@@ -169,6 +169,27 @@ impl Command for SetAclCommand {
     #[inline]
     fn execute(self, ctx: &crate::cli::GlobalContext) -> anyhow::Result<()> {
         archive_set_acl(self, ctx.umask())
+    }
+}
+
+#[derive(Clone, Eq, PartialEq, Hash, Debug)]
+struct AclArgument {
+    entry: AclEntries,
+    comma_separated: bool,
+}
+
+impl FromStr for AclArgument {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let entry: AclEntries = s.parse()?;
+        let comma_separated = entry.permissions.is_some()
+            && s.rsplit_once(':')
+                .is_some_and(|(_, permissions)| permissions.contains(','));
+        Ok(Self {
+            entry,
+            comma_separated,
+        })
     }
 }
 
@@ -383,6 +404,10 @@ fn archive_get_acl(args: GetAclCommand) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn warn_comma_separator() {
+    log::warn!("comma-separated ACL permissions and flags are deprecated. Use '|' instead of ','.");
+}
+
 #[hooq::hooq(anyhow)]
 fn archive_set_acl(args: SetAclCommand, umask: Umask) -> anyhow::Result<()> {
     let limits = kdf_cost_limits(args.limit_kdf);
@@ -396,11 +421,18 @@ fn archive_set_acl(args: SetAclCommand, umask: Umask) -> anyhow::Result<()> {
         return Ok(());
     } else {
         let globs = GlobPatterns::new(files.iter().map(|it| it.as_str()))?;
+        if [&args.set, &args.modify, &args.remove]
+            .into_iter()
+            .flatten()
+            .any(|entry| entry.comma_separated)
+        {
+            warn_comma_separator();
+        }
         SetAclsStrategy::Apply {
             globs,
-            set: args.set,
-            modify: args.modify,
-            remove: args.remove,
+            set: args.set.map(|arg| arg.entry),
+            modify: args.modify.map(|arg| arg.entry),
+            remove: args.remove.map(|arg| arg.entry),
             platform: args.platform,
         }
     };
@@ -582,6 +614,7 @@ fn parse_acl_dump(reader: impl io::BufRead) -> io::Result<HashMap<String, Acls>>
     let mut result = HashMap::new();
     let mut current_file = None;
     let mut current_platform = AcePlatform::General;
+    let mut warned = false;
     let lines = reader.lines();
 
     for line in lines {
@@ -600,6 +633,14 @@ fn parse_acl_dump(reader: impl io::BufRead) -> io::Result<HashMap<String, Acls>>
         } else if let Some(file) = &current_file {
             let ace =
                 Ace::from_str(&line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            if !warned
+                && let Some((flags, rest)) = line.split_once(':')
+                && let Some((_, permissions)) = rest.rsplit_once(':')
+                && (flags.contains(',') || permissions.contains(','))
+            {
+                warn_comma_separator();
+                warned = true;
+            }
             let file_entry = match result.get_mut(file) {
                 Some(file_entry) => file_entry,
                 None => result.entry(file.to_owned()).or_insert_with(Acls::new),
