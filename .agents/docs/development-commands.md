@@ -29,10 +29,10 @@ cargo test --workspace --all-features
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
 
-The native CI feature powerset requires `cargo-hack`. Its exclusions and serial test execution match `.github/workflows/test.yml`:
+Tier 1 in `.github/workflows/test.yml` uses `cargo-hack` to run the feature powerset with the default test parallelism.
 
 ```bash
-cargo hack test --locked --release --feature-powerset --exclude-features wasm --exclude portable-network-archive-fuzz --exclude xtask -- --test-threads=1
+cargo hack test --locked --release --feature-powerset --exclude-features wasm --exclude portable-network-archive-fuzz --exclude xtask
 ```
 
 ## Builds
