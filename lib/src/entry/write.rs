@@ -40,16 +40,18 @@ pub(crate) enum CipherPayload {
     },
 }
 
-impl CipherContext {
+impl CipherPayload {
     /// On-wire datastream prefix: the block IV for CBC/CTR, or the stream
     /// header for GCM.
-    pub(crate) fn prefix_bytes(&self) -> Vec<u8> {
-        match &self.payload {
-            CipherPayload::Block { iv, .. } => iv.clone(),
+    pub(crate) fn into_prefix_bytes(self) -> Vec<u8> {
+        match self {
+            CipherPayload::Block { iv, .. } => iv,
             CipherPayload::GcmStream { header, .. } => header.to_bytes().to_vec(),
         }
     }
+}
 
+impl CipherContext {
     pub(crate) fn write_prefix<W: Write>(&self, writer: &mut W) -> io::Result<()> {
         match &self.payload {
             CipherPayload::Block { iv, .. } => writer.write_all(iv),

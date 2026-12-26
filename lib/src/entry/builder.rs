@@ -49,7 +49,7 @@ pub(crate) fn data_writer(
     let writer = get_writer(FlattenWriter::new(), &context)?;
     let (prefix, phsf) = match context.cipher {
         None => (None, None),
-        Some(WriteCipher { context: c, .. }) => (Some(c.prefix_bytes()), Some(c.phsf)),
+        Some(WriteCipher { context: c, .. }) => (Some(c.payload.into_prefix_bytes()), Some(c.phsf)),
     };
     Ok((writer, prefix, phsf))
 }
@@ -60,7 +60,11 @@ pub(super) fn prepend_data_prefix(
     max_chunk_size: NonZeroU32,
 ) {
     let max_chunk_size = max_chunk_size.get() as usize;
-    data.splice(0..0, prefix.chunks(max_chunk_size).map(<[u8]>::to_vec));
+    if !prefix.is_empty() && prefix.len() <= max_chunk_size {
+        data.insert(0, prefix);
+    } else {
+        data.splice(0..0, prefix.chunks(max_chunk_size).map(<[u8]>::to_vec));
+    }
 }
 
 /// Fields and logic shared by the kind-specific entry builders.
