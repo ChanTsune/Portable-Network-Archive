@@ -5,46 +5,52 @@ use portable_network_archive::cli;
 use predicates::prelude::*;
 
 /// Precondition: A pre-built archive (zstd.pna) is available.
-/// Action: Set user ACL with `-m u:test:r,w,x`.
-/// Expectation: User ACL is applied and verified via `acl get`.
+/// Action: Modify a user ACL with the legacy and current permission separators.
+/// Expectation: Both forms apply the requested permissions and only the legacy form warns.
 #[test]
 fn acl_set_modify_user() {
     setup();
     TestResources::extract_in("zstd.pna", "acl_set_modify_user/").unwrap();
 
-    // Set user ACL with -m (modify)
-    cli::Cli::try_parse_from([
-        "pna",
-        "--quiet",
-        "experimental",
-        "acl",
-        "set",
-        "-f",
-        "acl_set_modify_user/zstd.pna",
-        "raw/text.txt",
-        "-m",
-        "u:test:r,w,x",
-    ])
-    .unwrap()
-    .execute()
-    .unwrap();
+    for (permissions, warning, expected) in [
+        (
+            "u:test:r,w,x",
+            "warning: comma-separated ACL permissions and flags are deprecated. Use '|' instead of ','.\n",
+            ":u:test:allow:r|w|x",
+        ),
+        ("u:test:r|x", "", ":u:test:allow:r|x"),
+    ] {
+        cargo_bin_cmd!("pna")
+            .args([
+                "experimental",
+                "acl",
+                "set",
+                "--overwrite",
+                "-f",
+                "acl_set_modify_user/zstd.pna",
+                "raw/text.txt",
+                "-m",
+                permissions,
+            ])
+            .assert()
+            .success()
+            .stderr(warning);
 
-    // Verify user ACL was applied
-    cargo_bin_cmd!("pna")
-        .args([
-            "--quiet",
-            "experimental",
-            "acl",
-            "get",
-            "-f",
-            "acl_set_modify_user/zstd.pna",
-            "raw/text.txt",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains(":u:test:allow:r|w|x"));
+        cargo_bin_cmd!("pna")
+            .args([
+                "--quiet",
+                "experimental",
+                "acl",
+                "get",
+                "-f",
+                "acl_set_modify_user/zstd.pna",
+                "raw/text.txt",
+            ])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(expected));
+    }
 
-    // Verify non-target entries have no ACLs
     cargo_bin_cmd!("pna")
         .args([
             "--quiet",
