@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::command::core::re::{
     bsd::{SubstitutionRule, SubstitutionRules},
     gnu::{TransformRule, TransformRules},
@@ -21,12 +23,12 @@ impl PathTransformers {
         }
     }
     #[inline]
-    pub(crate) fn apply(
+    pub(crate) fn apply<'a>(
         &self,
-        input: impl Into<String>,
+        input: &'a str,
         is_symlink: bool,
         is_hardlink: bool,
-    ) -> String {
+    ) -> Cow<'a, str> {
         match self {
             Self::BsdSubstitutions(s) => s.apply(input, is_symlink, is_hardlink),
             Self::GnuTransforms(t) => t.apply(input, is_symlink, is_hardlink),

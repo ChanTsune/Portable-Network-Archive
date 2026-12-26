@@ -892,7 +892,7 @@ where
         log::debug!("Skip: {item_name}");
         return FilterResult::Skipped(action(globs));
     }
-    let Some(name) = args.pathname_editor.edit_entry_name(item_name.as_path()) else {
+    let Some(name) = args.pathname_editor.edit_entry_name_str(item_name.as_str()) else {
         // Distinguish security-related skips (path traversal) from benign skips
         // (path became empty after sanitization, e.g. "." entries).
         if has_parent_dir_component(item_name.as_str()) {
@@ -1361,7 +1361,7 @@ where
 
     match item.content(read_options)? {
         EntryContent::SymbolicLink(stored) => {
-            let original = pathname_editor.edit_symlink(Path::new(stored.as_str()));
+            let original = pathname_editor.edit_symlink_str(stored.as_str());
             if !allow_unsafe_links && is_unsafe_link(&original) {
                 log::warn!(
                     "Skipped extracting a symbolic link that contains an unsafe link. If you need to extract it, use `--allow-unsafe-links`."
@@ -1375,8 +1375,7 @@ where
             symlink_with_type(&original, &path, link_target_type)?;
         }
         EntryContent::HardLink(stored) => {
-            let Some((original, had_root)) =
-                pathname_editor.edit_hardlink(Path::new(stored.as_str()))
+            let Some((original, had_root)) = pathname_editor.edit_hardlink_str(stored.as_str())
             else {
                 // A target that became empty after stripping (e.g. too short
                 // for --strip-components) is benign; only real traversal is

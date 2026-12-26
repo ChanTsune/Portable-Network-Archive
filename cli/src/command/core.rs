@@ -2019,7 +2019,7 @@ fn transform_normal_entry(
     // received, so it has to see the stored name. A sanitized path arrives with the
     // strictest policy already applied and no policy can decline it.
     let original_name = entry.name();
-    let Some(new_name) = pathname_editor.edit_entry_name(original_name.as_ref()) else {
+    let Some(new_name) = pathname_editor.edit_entry_name_str(original_name.as_str()) else {
         log::debug!("Skip: {original_name}");
         return Ok(None);
     };
