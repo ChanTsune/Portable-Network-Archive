@@ -6,7 +6,6 @@ on:
     paths:
       - "lib/**"
       - "pna/**"
-      - "cli/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/config.toml"
@@ -17,7 +16,6 @@ on:
     paths:
       - "lib/**"
       - "pna/**"
-      - "cli/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/config.toml"
