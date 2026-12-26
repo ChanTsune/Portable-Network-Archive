@@ -41,7 +41,6 @@ pna = { version = "0.42.0", path = "../pna" }
 rayon = "1.12.0"
 regex = "1.12.3"
 same-file = "1.0.6"
-scopeguard = "1.2.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 tabled = { version = "0.22.0", default-features = false, features = ["std", "ansi"] }
@@ -83,7 +82,6 @@ windows = { version = "0.101.0", features = [
 [dev-dependencies]
 path-slash = "0.2.1"
 rust-embed = { version = "8.11.0", features = ["debug-embed"] }
-scopeguard = "1.2.0"
 walkdir = "2.5.0"
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support", "plotters"] }
 
