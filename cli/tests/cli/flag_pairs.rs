@@ -97,7 +97,11 @@ const PAIRS: &[(&[&str], &str, &str)] = &[
     ),
     (&["list", "-f", "a.pna"], "--recursive", "--no-recursive"),
     (&["split", "-f", "a.pna"], "--overwrite", "--no-overwrite"),
-    (&["concat", "-f", "a.pna"], "--overwrite", "--no-overwrite"),
+    (
+        &["concat", "-f", "a.pna", "--output", "b.pna"],
+        "--overwrite",
+        "--no-overwrite",
+    ),
     (
         &["experimental", "chown", "-f", "a.pna", "owner"],
         "--owner-lookup",
