@@ -1,39 +1,49 @@
 #[cfg(feature = "memmap")]
 use crate::command::core::run_across_archive_bytes;
-#[cfg(not(feature = "memmap"))]
-use crate::command::core::run_across_archive_readers;
 use crate::{
     command::{
         Command,
-        core::{StagedArchive, Umask, collect_split_archives},
+        core::{StagedArchive, Umask, collect_split_archives, run_across_archive_readers},
     },
     utils::PathWithCwd,
 };
 use anyhow::Context;
 use clap::{ArgAction, Parser, ValueHint};
 use pna::Archive;
-#[cfg(feature = "memmap")]
-use std::io;
-use std::path::PathBuf;
+use std::{
+    io::{self, Read, Write},
+    path::PathBuf,
+};
 
 #[derive(Parser, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
 pub(crate) struct ConcatCommand {
-    #[arg(long, conflicts_with = "no_overwrite", help = "Overwrite file")]
+    #[arg(
+        long,
+        conflicts_with = "no_overwrite",
+        requires = "output",
+        help = "Overwrite file"
+    )]
     overwrite: bool,
     #[arg(
         long,
         action = ArgAction::SetTrue,
+        requires = "output",
         help = "Do not overwrite files. This is the inverse option of --overwrite"
     )]
     no_overwrite: (),
-    #[arg(short, long, required = true, help = "Archive files to concatenate", value_hint = ValueHint::FilePath)]
+    #[arg(
+        short,
+        long,
+        help = "Archive files to concatenate (standard input if omitted)",
+        value_hint = ValueHint::FilePath
+    )]
     files: Vec<PathBuf>,
     #[arg(
         long,
-        help = "Output archive file path",
+        help = "Output archive file path (standard output if omitted)",
         value_hint = ValueHint::FilePath
     )]
-    output: PathBuf,
+    output: Option<PathBuf>,
 }
 
 impl Command for ConcatCommand {
@@ -45,20 +55,32 @@ impl Command for ConcatCommand {
 
 #[hooq::hooq(anyhow)]
 fn concat_entry(args: ConcatCommand, umask: Umask) -> anyhow::Result<()> {
-    let archive = args.output;
     for item in &args.files {
         if !pna::fs::is_pna(item)? {
             anyhow::bail!("{} is not a pna file", item.display());
         }
     }
-    if !args.overwrite && std::fs::symlink_metadata(&archive).is_ok() {
-        anyhow::bail!("{} already exists", PathWithCwd::new(&archive));
+    if let Some(output) = args.output {
+        if !args.overwrite && std::fs::symlink_metadata(&output).is_ok() {
+            anyhow::bail!("{} already exists", PathWithCwd::new(&output));
+        }
+        let mut staged = StagedArchive::new(output.clone(), umask, args.overwrite)
+            .with_context(|| format!("failed to create `{}`", PathWithCwd::new(&output)))?;
+        concat_archives(&args.files, staged.as_file_mut())?;
+        staged.commit()?;
+    } else {
+        concat_archives(&args.files, io::stdout().lock())?.flush()?;
     }
-    let mut staged = StagedArchive::new(archive.clone(), umask, args.overwrite)
-        .with_context(|| format!("failed to create `{}`", PathWithCwd::new(&archive)))?;
-    let mut archive = Archive::write_header(staged.as_file_mut())?;
+    Ok(())
+}
 
-    for item in &args.files {
+#[hooq::hooq(anyhow)]
+fn concat_archives<W: Write>(files: &[PathBuf], writer: W) -> anyhow::Result<W> {
+    let mut archive = Archive::write_header(writer)?;
+    if files.is_empty() {
+        concat_readers([io::stdin().lock()], &mut archive)?;
+    }
+    for item in files {
         let archives = collect_split_archives(item)?;
         #[cfg(feature = "memmap")]
         {
@@ -80,21 +102,23 @@ fn concat_entry(args: ConcatCommand, umask: Umask) -> anyhow::Result<()> {
             )?;
         }
         #[cfg(not(feature = "memmap"))]
-        {
-            run_across_archive_readers(
-                archives,
-                #[hooq::skip_all]
-                |reader| {
-                    for entry in reader.raw_entries() {
-                        archive.add_entry(entry?)?;
-                    }
-                    Ok(())
-                },
-                false,
-            )?;
-        }
+        concat_readers(archives, &mut archive)?;
     }
-    archive.finalize()?;
-    staged.commit()?;
-    Ok(())
+    archive.finalize()
+}
+
+fn concat_readers<R: Read, W: Write>(
+    readers: impl IntoIterator<Item = R>,
+    archive: &mut Archive<W>,
+) -> io::Result<()> {
+    run_across_archive_readers(
+        readers,
+        |reader| {
+            for entry in reader.raw_entries() {
+                archive.add_entry(entry?)?;
+            }
+            Ok(())
+        },
+        false,
+    )
 }
