@@ -352,10 +352,7 @@ impl CipherAlgorithmArgs {
     }
 
     pub(crate) fn mode(&self) -> pna::CipherMode {
-        match match (self.aes, self.camellia) {
-            (Some(mode), _) | (_, Some(mode)) => mode.unwrap_or_default(),
-            (None, None) => CipherMode::default(),
-        } {
+        match self.aes.or(self.camellia).flatten().unwrap_or_default() {
             CipherMode::Cbc => pna::CipherMode::CBC,
             CipherMode::Ctr => pna::CipherMode::CTR,
             CipherMode::Gcm => pna::CipherMode::GCM,
