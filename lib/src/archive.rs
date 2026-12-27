@@ -73,6 +73,7 @@ pub struct Archive<T> {
     max_chunk_size: Option<NonZeroU32>,
     // The following fields are only used in reader mode.
     next_archive: bool,
+    terminal_entry_error: bool,
     buf: Vec<RawChunk>,
 }
 
@@ -87,6 +88,7 @@ impl<T> Archive<T> {
             header,
             max_chunk_size: None,
             next_archive: false,
+            terminal_entry_error: false,
             buf,
         }
     }

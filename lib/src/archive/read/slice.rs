@@ -42,6 +42,9 @@ impl<'d> Archive<&'d [u8]> {
     ///
     /// Returns an error if an I/O error occurs while reading from the archive.
     fn next_raw_item_slice(&mut self) -> io::Result<Option<RawEntry<Cow<'d, [u8]>>>> {
+        if self.terminal_entry_error {
+            return Ok(None);
+        }
         let mut chunks = std::mem::take(&mut self.buf)
             .into_iter()
             .map(Into::into)
@@ -57,6 +60,7 @@ impl<'d> Archive<&'d [u8]> {
                 }
                 ChunkType::ANXT => self.next_archive = true,
                 ChunkType::AEND => {
+                    self.verify_archive_end(&chunks)?;
                     self.buf = chunks.into_iter().map(Into::into).collect::<Vec<_>>();
                     return Ok(None);
                 }
