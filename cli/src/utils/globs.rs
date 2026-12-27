@@ -60,7 +60,6 @@ impl<'s> GlobPatterns<'s> {
 #[derive(Clone, Debug)]
 pub(crate) struct BsdGlobMatcher<'s> {
     patterns: Vec<BsdGlobPattern<'s>>,
-    raw_patterns: Vec<&'s str>,
     matched: Vec<bool>,
     /// When true, patterns without glob meta do NOT match directory prefixes.
     /// This corresponds to bsdtar's -n/--no-recursive option.
@@ -70,16 +69,10 @@ pub(crate) struct BsdGlobMatcher<'s> {
 impl<'s> BsdGlobMatcher<'s> {
     #[inline]
     pub(crate) fn new<I: IntoIterator<Item = &'s str>>(patterns: I) -> Self {
-        let raw_patterns: Vec<&'s str> = patterns.into_iter().collect();
-        let patterns = raw_patterns
-            .iter()
-            .map(|p| BsdGlobPattern::new(p))
-            .collect();
-        let matched = vec![false; raw_patterns.len()];
+        let patterns: Vec<_> = patterns.into_iter().map(BsdGlobPattern::new).collect();
         Self {
+            matched: vec![false; patterns.len()],
             patterns,
-            raw_patterns,
-            matched,
             no_recursive: false,
         }
     }
@@ -148,7 +141,7 @@ impl<'s> BsdGlobMatcher<'s> {
         for (idx, &is_matched) in self.matched.iter().enumerate() {
             if !is_matched {
                 any_unmatched = true;
-                log::error!("'{}' not found in archive", self.raw_patterns[idx]);
+                log::error!("'{}' not found in archive", self.patterns[idx].pattern);
             }
         }
         if any_unmatched {
@@ -1185,14 +1178,27 @@ mod tests {
 
     #[test]
     fn bsd_glob_all_matched_empty() {
-        let m = BsdGlobMatcher::new(std::iter::empty::<&str>());
+        let mut m = BsdGlobMatcher::new(std::iter::empty::<&str>());
+        assert!(m.is_empty());
+        assert!(!m.matches("a.txt"));
+        assert!(!m.matches_any_pattern("a.txt"));
+        assert!(m.all_matched());
+    }
+
+    #[test]
+    fn matches_satisfies_every_matching_pattern() {
+        let mut m = BsdGlobMatcher::new(["a.txt", "*.txt", "a.txt"]);
+        assert!(m.matches_any_pattern("a.txt"));
+        assert!(!m.all_matched());
+        assert!(m.matches("a.txt"));
         assert!(m.all_matched());
     }
 
     #[test]
     fn mark_satisfied_idempotent() {
-        let mut m = BsdGlobMatcher::new(["a.txt"]);
+        let mut m = BsdGlobMatcher::new(["a.txt", "*.txt", "a.txt"]);
         m.mark_satisfied("a.txt");
+        assert!(m.all_matched());
         m.mark_satisfied("a.txt");
         assert!(m.all_matched());
     }
