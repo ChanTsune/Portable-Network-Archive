@@ -1740,7 +1740,20 @@ where
         max_file_size,
     )?;
     if parts == 1 {
-        fs::rename(get_part_path(archive, 1).as_ref(), archive)?;
+        let part = get_part_path(archive, 1);
+        if overwrite {
+            fs::rename(part.as_ref(), archive)?;
+        } else if part.as_ref() != archive {
+            utils::fs::rename_no_overwrite(part.as_ref(), archive).inspect_err(|_| {
+                if let Err(e) = utils::io::ignore_not_found(fs::remove_file(part.as_ref())) {
+                    log::warn!(
+                        "Failed to clean up split part '{}': {}",
+                        part.as_ref().display(),
+                        e
+                    );
+                }
+            })?;
+        }
     }
     Ok(())
 }

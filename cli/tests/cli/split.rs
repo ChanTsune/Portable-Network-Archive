@@ -174,56 +174,184 @@ fn split_fails_with_too_small_max_size() {
     );
 }
 
-/// Precondition: An archive has already been split to an output directory.
-/// Action: Run `pna split` again to the same output without `--overwrite`.
-/// Expectation: The command returns an error because output files already exist.
+/// Precondition: The output base exists, but no numbered output files exist.
+/// Action: Split an archive into multiple parts without `--overwrite`, then repeat.
+/// Expectation: The first split preserves the base file and creates the parts;
+/// the second refuses to overwrite the existing parts.
 #[test]
 fn split_fails_without_overwrite_when_output_exists() {
     setup();
-    TestResources::extract_in("zstd.pna", "split_no_overwrite/").unwrap();
+    let dir = "split_no_overwrite";
+    if fs::exists(dir).unwrap() {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    TestResources::extract_in("zstd.pna", dir).unwrap();
+    fs::create_dir_all("split_no_overwrite/out/").unwrap();
+    let base = "split_no_overwrite/out/zstd.pna";
+    fs::write(base, b"existing").unwrap();
 
-    // First split succeeds
-    cli::Cli::try_parse_from([
+    let args = [
         "pna",
         "--quiet",
         "split",
         "-f",
         "split_no_overwrite/zstd.pna",
-        "--overwrite",
         "--max-size",
         "100kb",
         "--out-dir",
         "split_no_overwrite/out/",
+    ];
+    cli::Cli::try_parse_from(args).unwrap().execute().unwrap();
+
+    assert_eq!(fs::read(base).unwrap(), b"existing");
+    let mut names = fs::read_dir("split_no_overwrite/out/")
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, ["zstd.part1.pna", "zstd.part2.pna", "zstd.pna"]);
+
+    let error = cli::Cli::try_parse_from(args)
+        .unwrap()
+        .execute()
+        .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(base).unwrap(), b"existing");
+}
+
+/// Precondition: An archive fits in one part and the output base already exists.
+/// Action: Split without `--overwrite`, remove the conflicting output, retry,
+/// and split again with `--overwrite`.
+/// Expectation: The existing output is preserved on failure, the retry succeeds,
+/// and explicit overwriting remains allowed.
+#[test]
+fn split_single_part_honors_overwrite() {
+    setup();
+    let dir = "split_single_part_overwrite";
+    if fs::exists(dir).unwrap() {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    TestResources::extract_in("empty.pna", dir).unwrap();
+    let input = "split_single_part_overwrite/empty.pna";
+    let output = "split_single_part_overwrite/output.pna";
+    fs::write(output, b"existing").unwrap();
+    let original = fs::read(input).unwrap();
+    let args = [
+        "pna",
+        "--quiet",
+        "split",
+        "-f",
+        input,
+        "--output",
+        output,
+        "--max-size",
+        "100kb",
+    ];
+    let error = cli::Cli::try_parse_from(args)
+        .unwrap()
+        .execute()
+        .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(output).unwrap(), b"existing");
+    assert_eq!(fs::read(input).unwrap(), original);
+    assert!(!fs::exists("split_single_part_overwrite/output.part1.pna").unwrap());
+
+    fs::remove_file(output).unwrap();
+    cli::Cli::try_parse_from(args).unwrap().execute().unwrap();
+    assert_eq!(fs::read(output).unwrap(), original);
+    assert!(!fs::exists("split_single_part_overwrite/output.part1.pna").unwrap());
+
+    fs::write(output, b"existing").unwrap();
+    cli::Cli::try_parse_from(args.into_iter().chain(["--overwrite"]))
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert_eq!(fs::read(output).unwrap(), original);
+    assert!(!fs::exists("split_single_part_overwrite/output.part1.pna").unwrap());
+}
+
+/// Precondition: An archive fits in one part and no output base is specified.
+/// Action: Split without `--overwrite`.
+/// Expectation: The existing input is preserved and the command refuses to overwrite it.
+#[test]
+fn split_single_part_without_overwrite_preserves_input() {
+    setup();
+    let dir = "split_single_part_preserves_input";
+    if fs::exists(dir).unwrap() {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    TestResources::extract_in("empty.pna", dir).unwrap();
+    let input = "split_single_part_preserves_input/empty.pna";
+    let original = fs::read(input).unwrap();
+    let error = cli::Cli::try_parse_from([
+        "pna",
+        "--quiet",
+        "split",
+        "-f",
+        input,
+        "--max-size",
+        "100kb",
     ])
     .unwrap()
     .execute()
-    .unwrap();
-
-    // Confirm first split produced output files
-    assert!(
-        fs::read_dir("split_no_overwrite/out/").unwrap().count() > 0,
-        "first split should have produced output files"
+    .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::AlreadyExists
     );
+    assert_eq!(fs::read(input).unwrap(), original);
+}
 
-    // Second split without --overwrite should fail
-    let result = cli::Cli::try_parse_from([
-        "pna",
-        "--quiet",
-        "split",
-        "-f",
-        "split_no_overwrite/zstd.pna",
-        "--max-size",
-        "100kb",
-        "--out-dir",
-        "split_no_overwrite/out/",
-    ])
-    .unwrap()
-    .execute();
-
-    assert!(
-        result.is_err(),
-        "split without --overwrite should fail when output exists"
-    );
+/// Precondition: An archive fits in one part and the named output is absent.
+/// Action: Split without `--overwrite` using ordinary and part-numbered output names.
+/// Expectation: Only the requested output is created, with the original archive contents.
+#[test]
+fn split_single_part_uses_requested_output_name() {
+    setup();
+    let dir = "split_single_part_output_name";
+    if fs::exists(dir).unwrap() {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    TestResources::extract_in("empty.pna", dir).unwrap();
+    let input = "split_single_part_output_name/empty.pna";
+    let original = fs::read(input).unwrap();
+    for (directory, name) in [
+        ("split_single_part_output_name/ordinary", "archive.pna"),
+        (
+            "split_single_part_output_name/numbered",
+            "archive.part1.pna",
+        ),
+    ] {
+        let output = format!("{directory}/{name}");
+        cli::Cli::try_parse_from([
+            "pna",
+            "--quiet",
+            "split",
+            "-f",
+            input,
+            "--output",
+            &output,
+            "--max-size",
+            "100kb",
+        ])
+        .unwrap()
+        .execute()
+        .unwrap();
+        assert_eq!(fs::read(output).unwrap(), original);
+        assert_eq!(
+            fs::read_dir(directory)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<Vec<_>>(),
+            [name],
+        );
+    }
 }
 
 /// Precondition: No archive exists at the specified path.
