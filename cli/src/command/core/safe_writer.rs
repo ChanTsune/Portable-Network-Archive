@@ -98,23 +98,16 @@ impl SafeWriter {
     pub(crate) fn persist(mut self) -> io::Result<()> {
         self.file.sync_all()?;
 
-        if !self.overwrite {
-            let temp_path = self
-                .temp_path
-                .as_deref()
-                .expect("persist called on already-persisted SafeWriter");
-            rename_no_overwrite(temp_path, &self.final_path)?;
-            self.temp_path = None;
-            return Ok(());
-        }
-
-        self.prepare_destination()?;
-
         let temp_path = self
             .temp_path
             .as_deref()
             .expect("persist called on already-persisted SafeWriter");
-        fs::rename(temp_path, &self.final_path)?;
+        if self.overwrite {
+            self.prepare_destination()?;
+            fs::rename(temp_path, &self.final_path)?;
+        } else {
+            rename_no_overwrite(temp_path, &self.final_path)?;
+        }
         self.temp_path = None;
         Ok(())
     }
