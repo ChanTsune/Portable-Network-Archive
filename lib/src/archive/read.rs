@@ -60,6 +60,9 @@ impl<R: Read> Archive<R> {
     ///
     /// Returns an error if an I/O error occurs while reading from the archive.
     fn next_raw_item(&mut self) -> io::Result<Option<RawEntry>> {
+        if self.terminal_entry_error {
+            return Ok(None);
+        }
         let mut chunks = std::mem::take(&mut self.buf);
         let max_chunk_size = self.max_chunk_size.map_or(u32::MAX, |max| max.get());
         loop {
@@ -71,6 +74,7 @@ impl<R: Read> Archive<R> {
                 }
                 ChunkType::ANXT => self.next_archive = true,
                 ChunkType::AEND => {
+                    self.verify_archive_end(&chunks)?;
                     self.buf = chunks;
                     return Ok(None);
                 }
@@ -169,6 +173,25 @@ impl<R: Read> Archive<R> {
 }
 
 impl<R> Archive<R> {
+    fn verify_archive_end<D>(&mut self, chunks: &[RawChunk<D>]) -> io::Result<()> {
+        // Archive-level ancillary chunks may remain outside an entry.
+        if !self.next_archive
+            && let Some(tailer) = chunks.iter().find_map(|chunk| match chunk.ty {
+                ChunkType::FHED => Some(ChunkType::FEND),
+                ChunkType::SHED => Some(ChunkType::SEND),
+                _ => None,
+            })
+        {
+            // AEND has already been consumed; another read cannot recover this entry.
+            self.terminal_entry_error = true;
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unterminated entry: `{tailer}` chunk not found"),
+            ));
+        }
+        Ok(())
+    }
+
     /// Returns an iterator over the entries in the archive.
     ///
     /// # Examples
@@ -228,6 +251,9 @@ impl<R: futures_io::AsyncRead + Unpin> Archive<R> {
     }
 
     async fn next_raw_item_async(&mut self) -> io::Result<Option<RawEntry>> {
+        if self.terminal_entry_error {
+            return Ok(None);
+        }
         let mut chunks = std::mem::take(&mut self.buf);
         let max_chunk_size = self.max_chunk_size.map_or(u32::MAX, |max| max.get());
         loop {
@@ -239,6 +265,7 @@ impl<R: futures_io::AsyncRead + Unpin> Archive<R> {
                 }
                 ChunkType::ANXT => self.next_archive = true,
                 ChunkType::AEND => {
+                    self.verify_archive_end(&chunks)?;
                     self.buf = chunks;
                     return Ok(None);
                 }
@@ -501,6 +528,297 @@ mod tests {
         let mut bytes = Vec::new();
         crate::io::write_chunk(&mut bytes, chunk).unwrap();
         bytes
+    }
+
+    const NORMAL_ENTRY: [(ChunkType, &[u8]); 3] = [
+        (ChunkType::FHED, b"\0\0\0\0\0\0file"),
+        (ChunkType::FDAT, b"data"),
+        (ChunkType::FEND, b""),
+    ];
+
+    fn solid_data() -> Vec<u8> {
+        NORMAL_ENTRY.into_iter().flat_map(chunk_bytes).collect()
+    }
+
+    fn solid_entry(data: &[u8]) -> [(ChunkType, &[u8]); 3] {
+        [
+            (ChunkType::SHED, b"\0\0\0\0\0"),
+            (ChunkType::SDAT, data),
+            (ChunkType::SEND, b""),
+        ]
+    }
+
+    fn archive_part(number: u32, chunks: &[(ChunkType, &[u8])]) -> Vec<u8> {
+        let mut bytes = crate::PNA_SIGNATURE.to_vec();
+        bytes.extend(chunk_bytes((
+            ChunkType::AHED,
+            ArchiveHeader::new(0, 0, number).to_bytes(),
+        )));
+        bytes.extend(chunks.iter().copied().flat_map(chunk_bytes));
+        bytes.extend(chunk_bytes((ChunkType::AEND, [])));
+        bytes
+    }
+
+    fn incomplete_archive(entry: &[(ChunkType, &[u8]); 3]) -> Vec<u8> {
+        let ancillary = (
+            ChunkType::private(*b"abCd").unwrap(),
+            b"archive metadata".as_slice(),
+        );
+        archive_part(0, &[&NORMAL_ENTRY[..], &[ancillary], &entry[..2]].concat())
+    }
+
+    fn assert_unterminated<T>(entry: Option<io::Result<T>>, tailer: ChunkType) {
+        let error = entry
+            .expect("incomplete entry should be reported")
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            error.to_string(),
+            format!("unterminated entry: `{tailer}` chunk not found")
+        );
+    }
+
+    fn error_after_entry<T>(
+        mut entries: impl Iterator<Item = io::Result<T>>,
+    ) -> (Option<(io::ErrorKind, String)>, bool) {
+        assert!(entries.next().unwrap().is_ok());
+        let error = entries
+            .next()
+            .and_then(Result::err)
+            .map(|e| (e.kind(), e.to_string()));
+        (error, entries.next().is_none())
+    }
+
+    fn assert_unterminated_reads(entry: &[(ChunkType, &[u8]); 3], tailer: ChunkType) {
+        let mut bytes = incomplete_archive(entry);
+        let remaining = [0; 4];
+        bytes.extend(remaining);
+        let mut reader = Archive::read_header(bytes.as_slice()).unwrap();
+        let mut raw_reader = Archive::read_header(bytes.as_slice()).unwrap();
+        let mut slice_reader = Archive::read_header_from_slice(&bytes).unwrap();
+        let mut raw_slice_reader = Archive::read_header_from_slice(&bytes).unwrap();
+        assert_eq!(
+            [
+                error_after_entry(reader.entries()),
+                error_after_entry(raw_reader.raw_entries()),
+                error_after_entry(slice_reader.entries_slice()),
+                error_after_entry(raw_slice_reader.raw_entries_slice()),
+            ],
+            std::array::from_fn(|_| (
+                Some((
+                    io::ErrorKind::InvalidData,
+                    format!("unterminated entry: `{tailer}` chunk not found")
+                )),
+                true
+            )),
+        );
+        assert_eq!(
+            [
+                reader.into_inner(),
+                raw_reader.into_inner(),
+                slice_reader.into_inner(),
+                raw_slice_reader.into_inner()
+            ],
+            [remaining.as_slice(); 4],
+        );
+    }
+
+    #[test]
+    fn rejects_unterminated_normal_entry_at_archive_end() {
+        assert_unterminated_reads(&NORMAL_ENTRY, ChunkType::FEND);
+    }
+
+    #[test]
+    fn rejects_unterminated_solid_entry_at_archive_end() {
+        assert_unterminated_reads(&solid_entry(&solid_data()), ChunkType::SEND);
+    }
+
+    #[test]
+    fn archive_end_allows_archive_ancillary_chunks() {
+        let ancillary = (
+            ChunkType::private(*b"abCd").unwrap(),
+            b"archive metadata".as_slice(),
+        );
+        let mut bytes = archive_part(0, &[&NORMAL_ENTRY[..], &[ancillary]].concat());
+        bytes.extend(b"remaining bytes");
+
+        let mut reader = Archive::read_header(bytes.as_slice()).unwrap();
+        assert!(reader.entries().next().unwrap().is_ok());
+        assert!(reader.entries().next().is_none());
+        assert_eq!(reader.into_inner(), b"remaining bytes");
+
+        let mut reader = Archive::read_header_from_slice(&bytes).unwrap();
+        assert!(reader.entries_slice().next().unwrap().is_ok());
+        assert!(reader.entries_slice().next().is_none());
+        assert_eq!(reader.into_inner(), b"remaining bytes");
+    }
+
+    #[test]
+    fn entry_reader_reports_unexpected_eof_without_archive_end() {
+        let mut bytes = archive_part(0, &NORMAL_ENTRY[..2]);
+        bytes.truncate(bytes.len() - crate::chunk::MIN_CHUNK_BYTES_SIZE);
+        let mut reader = Archive::read_header(bytes.as_slice()).unwrap();
+        assert_eq!(
+            reader.entries().next().unwrap().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        let mut reader = Archive::read_header_from_slice(&bytes).unwrap();
+        assert_eq!(
+            reader.entries_slice().next().unwrap().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    fn split_archive(entry: &[(ChunkType, &[u8]); 3]) -> Vec<u8> {
+        archive_part(0, &[entry[0], entry[1], (ChunkType::ANXT, b"")])
+    }
+
+    fn assert_split_entry(entry: &[(ChunkType, &[u8]); 3], tailer: ChunkType) {
+        let first = split_archive(entry);
+        let complete = archive_part(1, &[entry[2]]);
+        let incomplete = archive_part(1, &[]);
+        let single = archive_part(0, entry);
+        let mut complete_reader = Archive::read_header(single.as_slice()).unwrap();
+        let expected = complete_reader.entries().next().unwrap().unwrap();
+
+        let mut reader = Archive::read_header(first.as_slice()).unwrap();
+        assert!(reader.entries().next().is_none());
+        assert!(reader.has_next_archive());
+        let mut reader = reader.read_next_archive(complete.as_slice()).unwrap();
+        assert_eq!(reader.entries().next().unwrap().unwrap(), expected);
+        assert!(reader.entries().next().is_none());
+        assert!(!reader.has_next_archive());
+
+        let mut reader = Archive::read_header(first.as_slice()).unwrap();
+        assert!(reader.entries().next().is_none());
+        let mut reader = reader.read_next_archive(incomplete.as_slice()).unwrap();
+        assert_unterminated(reader.entries().next(), tailer);
+        assert!(reader.entries().next().is_none());
+
+        let mut reader = Archive::read_header_from_slice(&first).unwrap();
+        assert!(reader.entries_slice().next().is_none());
+        assert!(reader.has_next_archive());
+        let mut reader = reader.read_next_archive_from_slice(&complete).unwrap();
+        assert_eq!(
+            ReadEntry::<Vec<u8>>::from(reader.entries_slice().next().unwrap().unwrap()),
+            expected
+        );
+        assert!(reader.entries_slice().next().is_none());
+        assert!(!reader.has_next_archive());
+
+        let mut reader = Archive::read_header_from_slice(&first).unwrap();
+        assert!(reader.entries_slice().next().is_none());
+        let mut reader = reader.read_next_archive_from_slice(&incomplete).unwrap();
+        assert_unterminated(reader.entries_slice().next(), tailer);
+        assert!(reader.entries_slice().next().is_none());
+    }
+
+    #[test]
+    fn archive_end_preserves_split_normal_entry() {
+        assert_split_entry(&NORMAL_ENTRY, ChunkType::FEND);
+    }
+
+    #[test]
+    fn archive_end_preserves_split_solid_entry() {
+        assert_split_entry(&solid_entry(&solid_data()), ChunkType::SEND);
+    }
+
+    #[cfg(feature = "unstable-async")]
+    async fn assert_async_entry(entry: &[(ChunkType, &[u8]); 3], tailer: ChunkType) {
+        let mut bytes = incomplete_archive(entry);
+        let remaining = [0; 4];
+        bytes.extend(remaining);
+        let mut reader = Archive::read_header_async(bytes.as_slice()).await.unwrap();
+        assert!(reader.read_entry_async().await.unwrap().is_some());
+        assert_unterminated(reader.read_entry_async().await.transpose(), tailer);
+        assert!(reader.read_entry_async().await.unwrap().is_none());
+        assert_eq!(reader.into_inner(), remaining);
+
+        let first = split_archive(entry);
+        let complete = archive_part(1, &[entry[2]]);
+        let incomplete = archive_part(1, &[]);
+        let single = archive_part(0, entry);
+        let mut complete_reader = Archive::read_header(single.as_slice()).unwrap();
+        let expected = complete_reader.entries().next().unwrap().unwrap();
+
+        let mut reader = Archive::read_header_async(first.as_slice()).await.unwrap();
+        assert!(reader.read_entry_async().await.unwrap().is_none());
+        assert!(reader.has_next_archive());
+        let mut reader = reader.read_next_archive(complete.as_slice()).unwrap();
+        assert_eq!(reader.read_entry_async().await.unwrap().unwrap(), expected);
+        assert!(reader.read_entry_async().await.unwrap().is_none());
+        assert!(!reader.has_next_archive());
+
+        let mut reader = Archive::read_header_async(first.as_slice()).await.unwrap();
+        assert!(reader.read_entry_async().await.unwrap().is_none());
+        let mut reader = reader.read_next_archive(incomplete.as_slice()).unwrap();
+        assert_unterminated(reader.read_entry_async().await.transpose(), tailer);
+        assert!(reader.read_entry_async().await.unwrap().is_none());
+    }
+
+    #[cfg(feature = "unstable-async")]
+    #[tokio::test]
+    async fn async_archive_end_rejects_unterminated_normal_entry() {
+        assert_async_entry(&NORMAL_ENTRY, ChunkType::FEND).await;
+    }
+
+    #[cfg(feature = "unstable-async")]
+    #[tokio::test]
+    async fn async_archive_end_rejects_unterminated_solid_entry() {
+        assert_async_entry(&solid_entry(&solid_data()), ChunkType::SEND).await;
+    }
+
+    #[cfg(feature = "unstable-async")]
+    #[tokio::test]
+    async fn async_terminal_entry_error_does_not_wait_for_eof() {
+        use futures_util::{FutureExt, io::AsyncReadExt};
+        use std::{
+            pin::Pin,
+            task::{Context, Poll},
+        };
+
+        struct PendingReader;
+        impl futures_io::AsyncRead for PendingReader {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                _: &mut [u8],
+            ) -> Poll<io::Result<usize>> {
+                Poll::Pending
+            }
+        }
+
+        let bytes = incomplete_archive(&NORMAL_ENTRY);
+        let mut reader =
+            Archive::read_header_async(AsyncReadExt::chain(bytes.as_slice(), PendingReader))
+                .await
+                .unwrap();
+        assert!(reader.read_entry_async().await.unwrap().is_some());
+        assert_unterminated(reader.read_entry_async().await.transpose(), ChunkType::FEND);
+        assert!(
+            reader
+                .read_entry_async()
+                .now_or_never()
+                .expect("must not wait after terminal AEND")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[cfg(feature = "unstable-async")]
+    #[tokio::test]
+    async fn async_archive_end_allows_archive_ancillary_chunks() {
+        let ancillary = (
+            ChunkType::private(*b"abCd").unwrap(),
+            b"archive metadata".as_slice(),
+        );
+        let mut bytes = archive_part(0, &[&NORMAL_ENTRY[..], &[ancillary]].concat());
+        bytes.extend(b"remaining bytes");
+        let mut reader = Archive::read_header_async(bytes.as_slice()).await.unwrap();
+        assert!(reader.read_entry_async().await.unwrap().is_some());
+        assert!(reader.read_entry_async().await.unwrap().is_none());
+        assert_eq!(reader.into_inner(), b"remaining bytes");
     }
 
     #[test]
