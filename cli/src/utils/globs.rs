@@ -274,15 +274,11 @@ fn pm_list(mut class: &str, c: char, _flags: PathMatch) -> bool {
     // 	(void)flags; /* UNUSED */
     //
     /* If this is a negated class, return success for nomatch. */
-    if let Some(cls) = class.strip_prefix('!') {
+    if let Some(cls) = class.strip_prefix(['!', '^']) {
         r#match = false;
         nomatch = true;
         class = cls;
-    } else if let Some(cls) = class.strip_prefix('^') {
-        r#match = false;
-        nomatch = true;
-        class = cls;
-    };
+    }
     let mut chars = class.chars();
 
     let mut range_start = None;
