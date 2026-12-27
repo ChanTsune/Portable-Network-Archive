@@ -1,6 +1,6 @@
 use crate::{
     cli::{
-        ArchiveFileArgs, CipherAlgorithmArgs, CompressionAlgorithmArgs, DateTime, FileOperands,
+        ArchiveInputArgs, CipherAlgorithmArgs, CompressionAlgorithmArgs, DateTime, FileOperands,
         HashAlgorithmArgs, MissingTimePolicy, PasswordArgs,
     },
     command::{
@@ -11,7 +11,7 @@ use crate::{
             PermissionStrategyResolver, TimeFilterResolver, TimeFilters, TimestampStrategyResolver,
             XattrStrategy, collect_items_from_paths, drain_entry_results, entry_option,
             re::{bsd::SubstitutionRule, gnu::TransformRule},
-            read_paths, read_paths_stdin, spawn_entry_results,
+            read_paths, read_paths_stdin, run_across_archive_readers, spawn_entry_results,
         },
     },
     utils::{VCS_FILES, fs::HardlinkResolver},
@@ -49,7 +49,8 @@ pub(crate) struct AppendCommand {
     #[arg(
         long,
         action = ArgAction::SetTrue,
-        help = "Append to the existing archive in place; omitting this flag is deprecated"
+        requires = "file",
+        help = "Append to the existing archive in place; omitting this flag with --file is deprecated"
     )]
     overwrite: bool,
     #[arg(
@@ -303,7 +304,7 @@ pub(crate) struct AppendCommand {
     files_from: Option<PathBuf>,
     #[arg(
         long,
-        requires = "unstable",
+        requires_all = ["unstable", "file"],
         help_heading = "Unstable Options",
         help = "Read archiving files from stdin"
     )]
@@ -387,7 +388,7 @@ pub(crate) struct AppendCommand {
     #[command(flatten)]
     pub(crate) hash: HashAlgorithmArgs,
     #[command(flatten)]
-    pub(crate) archive: ArchiveFileArgs,
+    pub(crate) archive: ArchiveInputArgs,
     #[command(flatten)]
     pub(crate) files: FileOperands,
 }
@@ -402,13 +403,15 @@ impl Command for AppendCommand {
 #[hooq::hooq(anyhow)]
 fn append_to_archive(args: AppendCommand) -> anyhow::Result<()> {
     let archive_path = args.archive.file;
-    if !archive_path.exists() {
-        anyhow::bail!("{} is not exists", archive_path.display());
-    }
-    if !args.overwrite {
-        log::warn!(
-            "`append` without `--overwrite` is deprecated and will write the updated archive to standard output in a future release; pass `--overwrite` to keep appending in place"
-        );
+    if let Some(path) = &archive_path {
+        if !path.exists() {
+            anyhow::bail!("{} is not exists", path.display());
+        }
+        if !args.overwrite {
+            log::warn!(
+                "`append` without `--overwrite` is deprecated and will write the updated archive to standard output in a future release; pass `--overwrite` to keep appending in place"
+            );
+        }
     }
     let password = ask_password(args.password)?;
     let password = password.as_deref();
@@ -465,7 +468,10 @@ fn append_to_archive(args: AppendCommand) -> anyhow::Result<()> {
         ),
     };
 
-    let archive = open_archive_then_seek_to_end(&archive_path, false)?;
+    let archive = archive_path
+        .as_ref()
+        .map(|path| open_archive_then_seek_to_end(path, false))
+        .transpose()?;
 
     let mut files = args.files.files;
     if args.files_from_stdin {
@@ -501,17 +507,43 @@ fn append_to_archive(args: AppendCommand) -> anyhow::Result<()> {
         .map(CollectedItem::Filesystem)
         .collect::<Vec<_>>();
 
-    run_append_archive(
-        &create_options,
-        archive,
-        target_items,
-        &filter,
-        &time_filters,
-        password,
-        KdfCostLimits::unbounded(),
-        false,
-        false,
-    )
+    if let Some(archive) = archive {
+        run_append_archive(
+            &create_options,
+            archive,
+            target_items,
+            &filter,
+            &time_filters,
+            password,
+            KdfCostLimits::unbounded(),
+            false,
+            false,
+        )
+    } else {
+        let mut archive = Archive::write_header(io::stdout().lock())?;
+        run_across_archive_readers(
+            std::iter::once(io::stdin().lock()),
+            #[hooq::skip_all]
+            |reader| {
+                for entry in reader.raw_entries() {
+                    archive.add_entry(entry?)?;
+                }
+                Ok(())
+            },
+            false,
+        )?;
+        run_append_archive(
+            &create_options,
+            archive,
+            target_items,
+            &filter,
+            &time_filters,
+            password,
+            KdfCostLimits::unbounded(),
+            false,
+            false,
+        )
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
