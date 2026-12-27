@@ -5,7 +5,7 @@ use crate::ext::*;
 use crate::utils::fs::{GroupId, UserId, lchown};
 use crate::{
     cli::{
-        ArchiveFileArgs, DateTime, FileOperands, MissingTimePolicy, PasswordArgs, kdf_cost_limits,
+        ArchiveInputArgs, DateTime, FileOperands, MissingTimePolicy, PasswordArgs, kdf_cost_limits,
     },
     command::{
         Command, ExitCodeError, ask_password,
@@ -405,7 +405,7 @@ pub(crate) struct ExtractCommand {
     )]
     no_safe_writes: (),
     #[command(flatten)]
-    pub(crate) archive: ArchiveFileArgs,
+    pub(crate) archive: ArchiveInputArgs,
     #[command(flatten)]
     pub(crate) files: FileOperands,
 }
@@ -421,11 +421,18 @@ fn extract_archive(args: ExtractCommand) -> anyhow::Result<()> {
     let password = ask_password(args.password).with_context(|| "reading password")?;
     let limits = kdf_cost_limits(args.limit_kdf);
     let start = Instant::now();
-    let archive = args.archive.file;
-    log::info!("Extract archive {}", PathWithCwd::new(&archive));
-
-    let archives = collect_split_archives(&archive)
-        .with_context(|| format!("opening archive '{}'", PathWithCwd::new(&archive)))?;
+    let archives = match args.archive.file {
+        Some(archive) => {
+            log::info!("Extract archive {}", PathWithCwd::new(&archive));
+            let archives = collect_split_archives(&archive)
+                .with_context(|| format!("opening archive '{}'", PathWithCwd::new(&archive)))?;
+            Some((archive, archives))
+        }
+        None => {
+            log::info!("Extract archive from standard input");
+            None
+        }
+    };
 
     let mut exclude = args.exclude;
     if let Some(p) = args.exclude_from {
@@ -522,41 +529,57 @@ fn extract_archive(args: ExtractCommand) -> anyhow::Result<()> {
         absolute_paths: false,
         warned_lead_slash: Arc::new(AtomicBool::new(false)),
     };
-    #[cfg(not(feature = "memmap"))]
-    let outcome = run_extract_archive_reader(
-        archives
-            .into_iter()
-            .map(|it| io::BufReader::with_capacity(64 * 1024, it)),
-        files,
-        || password.as_deref(),
-        limits,
-        output_options,
-        true,
-        false,
-        false,
-    )
-    .with_context(|| format!("extracting entries from '{}'", PathWithCwd::new(&archive)))?;
+    let outcome = match archives {
+        Some((archive, archives)) => {
+            #[cfg(not(feature = "memmap"))]
+            let outcome = run_extract_archive_reader(
+                archives
+                    .into_iter()
+                    .map(|it| io::BufReader::with_capacity(64 * 1024, it)),
+                files,
+                || password.as_deref(),
+                limits,
+                output_options,
+                true,
+                false,
+                false,
+            );
 
-    #[cfg(feature = "memmap")]
-    let mmaps = archives
-        .into_iter()
-        .map(utils::mmap::Mmap::try_from)
-        .collect::<io::Result<Vec<_>>>()
-        .with_context(|| format!("memory-mapping archive '{}'", PathWithCwd::new(&archive)))?;
-    #[cfg(feature = "memmap")]
-    let archives = mmaps.iter().map(|m| m.as_ref());
+            #[cfg(feature = "memmap")]
+            let mmaps = archives
+                .into_iter()
+                .map(utils::mmap::Mmap::try_from)
+                .collect::<io::Result<Vec<_>>>()
+                .with_context(|| {
+                    format!("memory-mapping archive '{}'", PathWithCwd::new(&archive))
+                })?;
+            #[cfg(feature = "memmap")]
+            let outcome = run_extract_archive(
+                mmaps.iter().map(|m| m.as_ref()),
+                files,
+                || password.as_deref(),
+                limits,
+                output_options,
+                true,
+                false,
+            );
 
-    #[cfg(feature = "memmap")]
-    let outcome = run_extract_archive(
-        archives,
-        files,
-        || password.as_deref(),
-        limits,
-        output_options,
-        true,
-        false,
-    )
-    .with_context(|| format!("extracting entries from '{}'", PathWithCwd::new(&archive)))?;
+            outcome.with_context(|| {
+                format!("extracting entries from '{}'", PathWithCwd::new(&archive))
+            })?
+        }
+        None => run_extract_archive_reader(
+            std::iter::once(io::stdin().lock()),
+            files,
+            || password.as_deref(),
+            limits,
+            output_options,
+            true,
+            false,
+            false,
+        )
+        .context("extracting entries from standard input")?,
+    };
     log::info!(
         "Successfully extracted an archive in {:#}",
         SignedDuration::try_from(start.elapsed())

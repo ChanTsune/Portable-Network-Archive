@@ -1,7 +1,7 @@
 use crate::{
     chunk,
     cli::{
-        ArchiveFileArgs, ColorChoice, DateTime, FileOperands, MissingTimePolicy, PasswordArgs,
+        ArchiveInputArgs, ColorChoice, DateTime, FileOperands, MissingTimePolicy, PasswordArgs,
         kdf_cost_limits,
     },
     command::{
@@ -249,7 +249,7 @@ pub(crate) struct ListCommand {
     )]
     no_limit_kdf: (),
     #[command(flatten)]
-    pub(crate) archive: ArchiveFileArgs,
+    pub(crate) archive: ArchiveInputArgs,
     #[command(flatten)]
     pub(crate) files: FileOperands,
     #[arg(long, action = clap::ArgAction::Help, help = "Print help")]
@@ -569,25 +569,38 @@ fn list_archive(ctx: &crate::cli::GlobalContext, args: ListCommand) -> anyhow::R
         exclude.iter().map(|s| s.as_str()).chain(vcs_patterns),
     );
 
-    let mut source = SplitArchiveReader::new(collect_split_archives(&archive)?)?;
-    let password = password.as_deref();
-    let read_options = crate::command::read_options(password, limits);
+    let read_options = crate::command::read_options(password.as_deref(), limits);
+    let entries = match archive {
+        Some(path) => collect_list_entries(
+            &mut SplitArchiveReader::new(collect_split_archives(path)?)?,
+            &read_options,
+            &options,
+        ),
+        None => collect_list_entries(&mut io::stdin().lock(), &read_options, &options),
+    }?;
+    print_entries(entries, files_globs, filter, options)
+}
+
+fn collect_list_entries(
+    source: &mut impl ArchiveEntrySource,
+    read_options: &ReadOptions,
+    options: &ListOptions,
+) -> io::Result<Vec<TableRow>> {
     let mut entries = Vec::new();
-    let collect_opts = CollectOptions::from_list_options(&options);
+    let collect_opts = CollectOptions::from_list_options(options);
     source.for_each_read_entry(
-        #[hooq::skip_all]
         |entry| {
             collect_list_entry(
                 &mut entries,
                 entry?,
-                &read_options,
+                read_options,
                 options.solid,
                 collect_opts,
             )
         },
         false,
     )?;
-    print_entries(entries, files_globs, filter, options)
+    Ok(entries)
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]

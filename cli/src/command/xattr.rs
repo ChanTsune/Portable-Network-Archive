@@ -1,12 +1,13 @@
 use crate::{
     cli::{
-        ArchiveFileArgs, FileOperands, PasswordArgs, SolidEntriesTransformStrategyArgs,
-        kdf_cost_limits,
+        ArchiveFileArgs, ArchiveInputArgs, FileOperands, PasswordArgs,
+        SolidEntriesTransformStrategyArgs, kdf_cost_limits,
     },
     command::{
         Command, ask_password,
         core::{
-            SplitArchiveReader, Umask, collect_split_archives, resolve_rewrite_output,
+            ArchiveEntrySource, SplitArchiveReader, Umask, collect_split_archives,
+            resolve_rewrite_output,
             rewrite::{EntryTransform, execute_archive_transform},
         },
     },
@@ -16,7 +17,7 @@ use base64::Engine;
 use bstr::{ByteSlice, io::BufReadExt};
 use clap::{ArgAction, ArgGroup, Parser, ValueEnum, ValueHint};
 use indexmap::IndexMap;
-use pna::{ExtendedAttribute, NormalEntry, XattrName, XattrValue};
+use pna::{ExtendedAttribute, NormalEntry, ReadOptions, XattrName, XattrValue};
 use regex::Regex;
 use std::{
     borrow::Cow,
@@ -60,7 +61,7 @@ pub(crate) enum XattrCommands {
 )]
 pub(crate) struct GetXattrCommand {
     #[command(flatten)]
-    archive: ArchiveFileArgs,
+    archive: ArchiveInputArgs,
     #[command(flatten)]
     files: FileOperands,
     #[arg(short, long, help = "Dump the value of the named extended attribute")]
@@ -246,18 +247,43 @@ fn archive_get_xattr(args: GetXattrCommand) -> anyhow::Result<()> {
         return Ok(());
     }
     let files = args.files.files;
-    let mut globs = GlobPatterns::new(files.iter().map(|p| p.as_str()))?;
+    let globs = GlobPatterns::new(files.iter().map(|p| p.as_str()))?;
     let encoding = args.encoding;
     let dump_option = DumpOption::new(args.dump, args.name.as_deref(), args.regex_match.as_deref())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
 
-    let mut source = SplitArchiveReader::new(collect_split_archives(&args.archive.file)?)?;
     let read_options = crate::command::read_options(password.as_deref(), limits);
+    match args.archive.file {
+        Some(path) => get_xattr_entries(
+            &mut SplitArchiveReader::new(collect_split_archives(path)?)?,
+            &read_options,
+            globs,
+            dump_option,
+            encoding,
+        ),
+        None => get_xattr_entries(
+            &mut io::stdin().lock(),
+            &read_options,
+            globs,
+            dump_option,
+            encoding,
+        ),
+    }
+}
+
+#[hooq::hooq(anyhow)]
+fn get_xattr_entries(
+    source: &mut impl ArchiveEntrySource,
+    read_options: &ReadOptions,
+    mut globs: GlobPatterns<'_>,
+    dump_option: DumpOption<'_>,
+    encoding: Option<Encoding>,
+) -> anyhow::Result<()> {
     let stdout = io::stdout();
     let mut output = stdout.lock();
 
     source.for_each_entry(
-        &read_options,
+        read_options,
         #[hooq::skip_all]
         |entry| {
             let entry = entry?;
