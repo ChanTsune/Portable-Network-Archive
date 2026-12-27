@@ -1018,7 +1018,7 @@ Split archive
 
 Concat archives
 
-**Usage:** `pna concat [OPTIONS] --files <FILES>`
+**Usage:** `pna concat [OPTIONS] --files <FILES> --output <OUTPUT>`
 
 ###### **Options:**
 
