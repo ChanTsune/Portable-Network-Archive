@@ -71,3 +71,9 @@ teardown() {
   assert_failure
   assert_file_not_empty err
 }
+
+@test "pna create: | head -c 1 exits 0" {
+  run bash -c "set -o pipefail; pna --log-level error create --store ../bigfile 2>err | head -c 1 >/dev/null"
+  assert_success
+  assert_file_empty err
+}
