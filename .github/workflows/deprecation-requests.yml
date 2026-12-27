@@ -13,6 +13,7 @@ on:
       - .github/workflows/opencode-deprecation-tracking.yml
       - .github/workflows/opencode-issue-to-pr.yml
       - .github/actions/select-opencode-model/**
+      - .github/actions/run-opencode/**
       - .agents/skills/deprecation-requests/**
       - .agents/skills/deprecation-tracking/**
       - .agents/scripts/**

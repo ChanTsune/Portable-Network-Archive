@@ -5,3 +5,7 @@ paths:
   ".github/workflows/release.yml":
     ignore:
       - ".*"
+  ".github/workflows/opencode*.yml":
+    ignore:
+      # actionlint does not yet recognize GitHub's $/ self-repository references.
+      - '^specifying action "\$/\.github/actions/(select-opencode-model|run-opencode)" in invalid format because ref is missing\.'
