@@ -19,6 +19,8 @@ mod option_older_mtime;
 mod option_older_mtime_than;
 #[cfg(not(target_family = "wasm"))]
 mod option_overwrite;
+#[cfg(not(target_family = "wasm"))]
+mod stdio;
 
 use crate::utils::{EmbedExt, TestResources, diff::assert_dirs_equal, setup};
 use clap::Parser;
