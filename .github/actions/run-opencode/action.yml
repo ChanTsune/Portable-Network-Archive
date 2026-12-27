@@ -1,0 +1,76 @@
+name: Run OpenCode
+description: Run the OpenCode GitHub agent with a compatible CLI.
+inputs:
+  model:
+    description: Model to use
+    required: true
+  prompt:
+    description: Custom prompt to override the default prompt
+    required: false
+runs:
+  using: composite
+  steps:
+    - name: Select OpenCode release
+      id: release
+      shell: bash
+      run: |
+        # OpenCode 2.x no longer provides the GitHub agent command.
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64)
+            asset=opencode-linux-x64-baseline.tar.gz
+            checksum=8443113b3f3dfebf8b0fa91c4377e5519a62b9231732d9344a5df001e4a852b3
+            ;;
+          Linux-ARM64)
+            asset=opencode-linux-arm64.tar.gz
+            checksum=5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac
+            ;;
+          *)
+            echo "::error::Unsupported OpenCode runner: $RUNNER_OS-$RUNNER_ARCH"
+            exit 1
+            ;;
+        esac
+        echo "version=v1.19.6" >> "$GITHUB_OUTPUT"
+        echo "asset=$asset" >> "$GITHUB_OUTPUT"
+        echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+
+    - name: Restore OpenCode
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/opencode-${{ steps.release.outputs.version }}.tar.gz
+        key: opencode-${{ runner.os }}-${{ runner.arch }}-${{ steps.release.outputs.version }}-${{ steps.release.outputs.checksum }}
+
+    - name: Install OpenCode
+      shell: bash
+      env:
+        VERSION: ${{ steps.release.outputs.version }}
+        ASSET: ${{ steps.release.outputs.asset }}
+        CHECKSUM: ${{ steps.release.outputs.checksum }}
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        archive="$RUNNER_TEMP/opencode-$VERSION.tar.gz"
+        if [ "$CACHE_HIT" != true ]; then
+          curl -fsSL --retry 3 "https://github.com/anomalyco/opencode/releases/download/$VERSION/$ASSET" -o "$archive"
+        fi
+        printf '%s  %s\n' "$CHECKSUM" "$archive" | sha256sum --check --strict
+        mkdir -p "$RUNNER_TEMP/opencode-$VERSION"
+        tar -xzf "$archive" -C "$RUNNER_TEMP/opencode-$VERSION" opencode
+        test "$("$RUNNER_TEMP/opencode-$VERSION/opencode" --version)" = "${VERSION#v}"
+        "$RUNNER_TEMP/opencode-$VERSION/opencode" github run --help > /dev/null
+
+    - name: Save OpenCode
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/opencode-${{ steps.release.outputs.version }}.tar.gz
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    - name: Run OpenCode
+      shell: bash
+      env:
+        OPENCODE: ${{ runner.temp }}/opencode-${{ steps.release.outputs.version }}/opencode
+        MODEL: ${{ inputs.model }}
+        PROMPT: ${{ inputs.prompt }}
+        USE_GITHUB_TOKEN: "false"
+      run: 'PATH="${OPENCODE%/*}:$PATH" "$OPENCODE" github run'
