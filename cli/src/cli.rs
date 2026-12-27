@@ -79,8 +79,12 @@ impl GlobalContext {
     /// This MUST be called before spawning any threads that may create files,
     /// as umask reading involves a brief race window.
     pub(crate) fn new(args: GlobalArgs) -> Self {
+        Self::with_umask(args, Umask::new(current_umask()))
+    }
+
+    fn with_umask(args: GlobalArgs, umask: Umask) -> Self {
         Self {
-            umask: Umask::new(current_umask()),
+            umask,
             is_root: is_running_as_root(),
             args,
         }
@@ -443,10 +447,11 @@ mod tests {
     }
 
     #[test]
-    fn context_captures_umask() {
-        let args = GlobalArgs::default();
-        let ctx = GlobalContext::new(args);
-        assert!(ctx.umask().apply(0o777) <= 0o777);
+    fn contexts_keep_independent_umasks() {
+        let first = GlobalContext::with_umask(GlobalArgs::default(), Umask::new(0o027));
+        let second = GlobalContext::with_umask(GlobalArgs::default(), Umask::new(0o077));
+        assert_eq!(first.umask().apply(0o777), 0o750);
+        assert_eq!(second.umask().apply(0o777), 0o700);
     }
 
     #[test]
@@ -455,7 +460,7 @@ mod tests {
             unstable: true,
             ..Default::default()
         };
-        let ctx = GlobalContext::new(args);
+        let ctx = GlobalContext::with_umask(args, Umask::default());
         assert!(ctx.unstable());
     }
 
@@ -467,15 +472,15 @@ mod tests {
             },
             ..Default::default()
         };
-        let ctx = GlobalContext::new(args);
+        let ctx = GlobalContext::with_umask(args, Umask::default());
         assert_eq!(ctx.color(), ColorChoice::Never);
     }
 
     #[test]
     fn is_root_returns_consistent_result() {
         let args = GlobalArgs::default();
-        let ctx1 = GlobalContext::new(args.clone());
-        let ctx2 = GlobalContext::new(args);
+        let ctx1 = GlobalContext::with_umask(args.clone(), Umask::default());
+        let ctx2 = GlobalContext::with_umask(args, Umask::default());
         assert_eq!(ctx1.is_root(), ctx2.is_root());
     }
 
