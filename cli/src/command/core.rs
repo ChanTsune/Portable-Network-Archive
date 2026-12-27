@@ -345,29 +345,27 @@ pub(crate) enum ArchiveSource {
     Stdin,
 }
 
-/// Resolved `--output` of a rewrite subcommand.
-///
-/// `None` keeps the historical in-place behavior and always replaces the input.
-/// An explicit `--output` without `--overwrite` is refused at commit time when
-/// occupied, so `--output` naming the input itself still requires `--overwrite`.
+/// Resolved output of a rewrite subcommand.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct RewriteDestination {
-    pub(crate) path: PathBuf,
-    /// Whether the destination may replace an existing entry.
-    pub(crate) overwrite: bool,
+pub(crate) enum RewriteDestination {
+    File {
+        path: PathBuf,
+        /// Whether the destination may replace an existing entry.
+        overwrite: bool,
+    },
+    Stdout,
 }
 
 /// Resolves `--output`/`--overwrite` into a [`RewriteDestination`].
 ///
-/// An omitted `--output` without `--overwrite` keeps the historical in-place
-/// behavior but emits a deprecation warning (a future release will write to
-/// standard output instead); passing `--overwrite` selects in-place
-/// explicitly and stays silent.
+/// With a file input, an omitted `--output` keeps the historical in-place
+/// behavior but emits a deprecation warning unless `--overwrite` is passed.
+/// With standard input, an omitted output writes to standard output.
 /// The existence check only fails fast; the commit enforces the guard.
 /// `symlink_metadata` (not `exists()`) is used so a dangling symlink is also
 /// refused and unexpected I/O errors propagate.
 pub(crate) fn resolve_rewrite_output(
-    archive: &Path,
+    archive: Option<&Path>,
     output: Option<PathBuf>,
     overwrite: bool,
 ) -> anyhow::Result<RewriteDestination> {
@@ -383,9 +381,15 @@ pub(crate) fn resolve_rewrite_output(
                     Err(e) => return Err(e.into()),
                 }
             }
-            Ok(RewriteDestination { path, overwrite })
+            Ok(RewriteDestination::File { path, overwrite })
         }
         None => {
+            let Some(archive) = archive else {
+                if overwrite {
+                    anyhow::bail!("--overwrite requires an archive file or an output file");
+                }
+                return Ok(RewriteDestination::Stdout);
+            };
             let path = archive.remove_part();
             if !overwrite {
                 log::warn!(
@@ -393,7 +397,7 @@ pub(crate) fn resolve_rewrite_output(
                     path.display()
                 );
             }
-            Ok(RewriteDestination {
+            Ok(RewriteDestination::File {
                 path,
                 overwrite: true,
             })
@@ -2815,10 +2819,10 @@ mod tests {
 
             // Omitted output always rewrites in place, regardless of --overwrite.
             for overwrite in [false, true] {
-                let destination = resolve_rewrite_output(&archive, None, overwrite).unwrap();
+                let destination = resolve_rewrite_output(Some(&archive), None, overwrite).unwrap();
                 assert_eq!(
                     destination,
-                    RewriteDestination {
+                    RewriteDestination::File {
                         path: archive.clone(),
                         overwrite: true,
                     }
@@ -2828,29 +2832,41 @@ mod tests {
             // Explicit output without --overwrite arms the commit-time guard,
             // and refuses an existing destination up front.
             let destination =
-                resolve_rewrite_output(&archive, Some(missing.clone()), false).unwrap();
+                resolve_rewrite_output(Some(&archive), Some(missing.clone()), false).unwrap();
             assert_eq!(
                 destination,
-                RewriteDestination {
+                RewriteDestination::File {
                     path: missing.clone(),
                     overwrite: false,
                 }
             );
             let error =
-                resolve_rewrite_output(&archive, Some(existing.clone()), false).unwrap_err();
+                resolve_rewrite_output(Some(&archive), Some(existing.clone()), false).unwrap_err();
             assert!(error.to_string().contains("already exists"));
 
             // Explicit output with --overwrite replaces unconditionally.
             let destination =
-                resolve_rewrite_output(&archive, Some(existing.clone()), true).unwrap();
+                resolve_rewrite_output(Some(&archive), Some(existing.clone()), true).unwrap();
             assert_eq!(
                 destination,
-                RewriteDestination {
+                RewriteDestination::File {
                     path: existing.clone(),
                     overwrite: true,
                 }
             );
 
+            assert_eq!(
+                resolve_rewrite_output(None, None, false).unwrap(),
+                RewriteDestination::Stdout,
+            );
+            assert!(resolve_rewrite_output(None, None, true).is_err());
+            assert_eq!(
+                resolve_rewrite_output(None, Some(missing.clone()), false).unwrap(),
+                RewriteDestination::File {
+                    path: missing,
+                    overwrite: false,
+                },
+            );
             let _ = fs::remove_dir_all(&dir);
         }
 

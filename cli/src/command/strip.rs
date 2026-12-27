@@ -1,6 +1,6 @@
 use crate::{
     cli::{
-        ArchiveFileArgs, FileOperands, PasswordArgs, PrivateChunkType,
+        ArchiveInputArgs, FileOperands, PasswordArgs, PrivateChunkType,
         SolidEntriesTransformStrategyArgs, kdf_cost_limits,
     },
     command::{
@@ -47,17 +47,21 @@ pub(crate) struct StripOptions {
 }
 
 #[derive(Parser, Clone, Eq, PartialEq, Hash, Debug)]
-#[command(group(ArgGroup::new("kdf-cost-limit").args(["limit_kdf", "no_limit_kdf"])))]
+#[command(
+    group(ArgGroup::new("kdf-cost-limit").args(["limit_kdf", "no_limit_kdf"])),
+    group(ArgGroup::new("overwrite-destination").args(["file", "output"]).multiple(true)),
+)]
 pub(crate) struct StripCommand {
     #[command(flatten)]
     pub(crate) strip_options: StripOptions,
     #[command(flatten)]
     transform_strategy: SolidEntriesTransformStrategyArgs,
-    #[arg(long, help = "Output file path", value_hint = ValueHint::AnyPath)]
+    #[arg(long, help = "Output file path (defaults to standard output when reading from standard input)", value_hint = ValueHint::AnyPath)]
     pub(crate) output: Option<PathBuf>,
     #[arg(
         long,
         conflicts_with = "no_overwrite",
+        requires = "overwrite-destination",
         help = "Overwrite the output file (rewrite in place when --output is omitted)"
     )]
     overwrite: bool,
@@ -82,7 +86,7 @@ pub(crate) struct StripCommand {
     )]
     no_limit_kdf: (),
     #[command(flatten)]
-    pub(crate) archive: ArchiveFileArgs,
+    pub(crate) archive: ArchiveInputArgs,
     #[command(flatten)]
     pub(crate) files: FileOperands,
 }
@@ -99,7 +103,7 @@ fn strip_metadata(args: StripCommand, umask: Umask) -> anyhow::Result<()> {
     let limits = kdf_cost_limits(args.limit_kdf);
     let password = ask_password(args.password)?;
     let archive = args.archive.file;
-    let destination = resolve_rewrite_output(&archive, args.output, args.overwrite)?;
+    let destination = resolve_rewrite_output(archive.as_deref(), args.output, args.overwrite)?;
     let globs = if args.files.files.is_empty() {
         None
     } else {
@@ -108,7 +112,7 @@ fn strip_metadata(args: StripCommand, umask: Umask) -> anyhow::Result<()> {
         )?)
     };
     execute_archive_transform(
-        &archive,
+        archive.as_deref(),
         destination,
         umask,
         password.as_deref(),

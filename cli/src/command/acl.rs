@@ -1,8 +1,8 @@
 use crate::{
     chunk::{Ace, AcePlatform, Flag, Identifier, OwnerType, Permission},
     cli::{
-        ArchiveFileArgs, ArchiveInputArgs, FileOperands, PasswordArgs,
-        SolidEntriesTransformStrategyArgs, kdf_cost_limits,
+        ArchiveInputArgs, FileOperands, PasswordArgs, SolidEntriesTransformStrategyArgs,
+        kdf_cost_limits,
     },
     command::{
         Command, ask_password,
@@ -94,13 +94,14 @@ impl Command for GetAclCommand {
 
 #[derive(Parser, Clone, Eq, PartialEq, Hash, Debug)]
 #[command(
+    group(ArgGroup::new("overwrite-destination").args(["file", "output"]).multiple(true)),
     group(ArgGroup::new("set-flags").args(["set", "modify"])),
     group(ArgGroup::new("restore-source").args(["restore", "restore_from_stdin"])),
     group(ArgGroup::new("kdf-cost-limit").args(["limit_kdf", "no_limit_kdf"])),
 )]
 pub(crate) struct SetAclCommand {
     #[command(flatten)]
-    archive: ArchiveFileArgs,
+    archive: ArchiveInputArgs,
     #[command(flatten)]
     files: FileOperands,
     #[arg(long, help = "Set the ACL on the specified file.")]
@@ -131,14 +132,16 @@ pub(crate) struct SetAclCommand {
     restore: Option<PathBuf>,
     #[arg(
         long,
+        requires = "file",
         help = "Restore a permission backup created by `pna acl get *` or similar from standard input"
     )]
     restore_from_stdin: bool,
-    #[arg(long, help = "Output file path", value_hint = ValueHint::FilePath)]
+    #[arg(long, help = "Output file path (defaults to standard output when reading from standard input)", value_hint = ValueHint::FilePath)]
     output: Option<PathBuf>,
     #[arg(
         long,
         conflicts_with = "no_overwrite",
+        requires = "overwrite-destination",
         help = "Overwrite the output file (rewrite in place when --output is omitted)"
     )]
     overwrite: bool,
@@ -410,14 +413,27 @@ fn get_acl_entries(
 
 #[hooq::hooq(anyhow)]
 fn archive_set_acl(args: SetAclCommand, umask: Umask) -> anyhow::Result<()> {
+    let files = args.files.files;
+    let no_targets = files.is_empty();
+    if args.archive.file.is_none() && args.restore.is_none() && !args.restore_from_stdin {
+        if no_targets {
+            anyhow::bail!(
+                "at least one target is required when reading the archive from standard input"
+            );
+        }
+        if args.set.is_none() && args.modify.is_none() && args.remove.is_none() {
+            anyhow::bail!(
+                "an ACL operation is required when reading the archive from standard input"
+            );
+        }
+    }
     let limits = kdf_cost_limits(args.limit_kdf);
     let password = ask_password(args.password)?;
-    let files = args.files.files;
     let set_strategy = if args.restore_from_stdin {
         SetAclsStrategy::Restore(parse_acl_dump(io::stdin().lock())?)
     } else if let Some(path) = args.restore.as_deref() {
         SetAclsStrategy::Restore(parse_acl_dump(io::BufReader::new(fs::File::open(path)?))?)
-    } else if files.is_empty() {
+    } else if no_targets {
         return Ok(());
     } else {
         let globs = GlobPatterns::new(files.iter().map(|it| it.as_str()))?;
@@ -430,9 +446,10 @@ fn archive_set_acl(args: SetAclCommand, umask: Umask) -> anyhow::Result<()> {
         }
     };
 
-    let destination = resolve_rewrite_output(&args.archive.file, args.output, args.overwrite)?;
+    let destination =
+        resolve_rewrite_output(args.archive.file.as_deref(), args.output, args.overwrite)?;
     execute_archive_transform(
-        &args.archive.file,
+        args.archive.file.as_deref(),
         destination,
         umask,
         password.as_deref(),

@@ -31,7 +31,39 @@ pub(crate) trait EntryTransform {
 /// an existing file instead of renaming over it.
 #[hooq::hooq(anyhow)]
 pub(crate) fn execute_archive_transform(
-    archive: &Path,
+    archive: Option<&Path>,
+    destination: RewriteDestination,
+    umask: Umask,
+    password: Option<&[u8]>,
+    limits: KdfCostLimits,
+    strategy: SolidEntriesTransformStrategy,
+    transform: impl EntryTransform,
+) -> anyhow::Result<()> {
+    match archive {
+        Some(path) => transform_to_destination(
+            SplitArchiveReader::new(collect_split_archives(path)?)?,
+            destination,
+            umask,
+            password,
+            limits,
+            strategy,
+            transform,
+        ),
+        None => transform_to_destination(
+            io::stdin().lock(),
+            destination,
+            umask,
+            password,
+            limits,
+            strategy,
+            transform,
+        ),
+    }
+}
+
+#[hooq::hooq(anyhow)]
+fn transform_to_destination(
+    mut source: impl ArchiveEntrySource,
     destination: RewriteDestination,
     umask: Umask,
     password: Option<&[u8]>,
@@ -39,22 +71,40 @@ pub(crate) fn execute_archive_transform(
     strategy: SolidEntriesTransformStrategy,
     mut transform: impl EntryTransform,
 ) -> anyhow::Result<()> {
-    let mut source = SplitArchiveReader::new(collect_split_archives(archive)?)?;
-    let mut staged = StagedArchive::new(destination.path, umask, destination.overwrite)?;
-    let output = transform_archive(
-        &mut source,
-        staged.as_file_mut(),
-        password,
-        limits,
-        strategy,
-        &mut transform,
-    )?;
-    output.finalize()?;
-    drop(source);
-    if let Some(patterns) = transform.patterns() {
-        patterns.ensure_all_matched()?;
+    match destination {
+        RewriteDestination::File { path, overwrite } => {
+            let mut staged = StagedArchive::new(path, umask, overwrite)?;
+            let output = transform_archive(
+                &mut source,
+                staged.as_file_mut(),
+                password,
+                limits,
+                strategy,
+                &mut transform,
+            )?;
+            output.finalize()?;
+            drop(source);
+            if let Some(patterns) = transform.patterns() {
+                patterns.ensure_all_matched()?;
+            }
+            staged.commit()?;
+        }
+        RewriteDestination::Stdout => {
+            let output = transform_archive(
+                &mut source,
+                io::stdout().lock(),
+                password,
+                limits,
+                strategy,
+                &mut transform,
+            )?;
+            // Do not emit an archive-end chunk if a requested entry was missing.
+            if let Some(patterns) = transform.patterns() {
+                patterns.ensure_all_matched()?;
+            }
+            output.finalize()?.flush()?;
+        }
     }
-    staged.commit()?;
     Ok(())
 }
 
@@ -146,8 +196,8 @@ mod tests {
 
     fn rewrite(archive: &Path, pattern: &str) -> anyhow::Result<()> {
         execute_archive_transform(
-            archive,
-            RewriteDestination {
+            Some(archive),
+            RewriteDestination::File {
                 path: archive.to_path_buf(),
                 overwrite: true,
             },
