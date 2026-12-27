@@ -179,11 +179,9 @@ fn extract_symlink_with_keep_timestamp() {
             .modified()
             .unwrap();
         let expected = SystemTime::UNIX_EPOCH + StdDuration::from_secs(1_704_067_200);
-        let diff = if link_mtime > expected {
-            link_mtime.duration_since(expected).unwrap()
-        } else {
-            expected.duration_since(link_mtime).unwrap()
-        };
+        let diff = link_mtime
+            .duration_since(expected)
+            .unwrap_or_else(|e| e.duration());
         assert!(
             diff.as_secs() <= 1,
             "symlink mtime should be restored to 2024-01-01"
@@ -303,11 +301,9 @@ fn extract_broken_symlink_with_keep_timestamp() {
             .modified()
             .unwrap();
         let expected = SystemTime::UNIX_EPOCH + StdDuration::from_secs(1_704_067_200);
-        let diff = if link_mtime > expected {
-            link_mtime.duration_since(expected).unwrap()
-        } else {
-            expected.duration_since(link_mtime).unwrap()
-        };
+        let diff = link_mtime
+            .duration_since(expected)
+            .unwrap_or_else(|e| e.duration());
         assert!(
             diff.as_secs() <= 1,
             "broken symlink mtime should be restored to the archived value"
@@ -376,11 +372,9 @@ fn extract_symlink_with_partial_timestamps() {
         // Verify mtime was restored to 2024-01-01
         let link_mtime = link_meta.modified().unwrap();
         let expected_mtime = SystemTime::UNIX_EPOCH + StdDuration::from_secs(1_704_067_200);
-        let mtime_diff = if link_mtime > expected_mtime {
-            link_mtime.duration_since(expected_mtime).unwrap()
-        } else {
-            expected_mtime.duration_since(link_mtime).unwrap()
-        };
+        let mtime_diff = link_mtime
+            .duration_since(expected_mtime)
+            .unwrap_or_else(|e| e.duration());
         assert!(
             mtime_diff.as_secs() <= 1,
             "symlink mtime should be restored to the archived value"

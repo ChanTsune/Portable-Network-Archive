@@ -2,7 +2,6 @@ use crate::utils::{EmbedExt, TestResources, diff::assert_dirs_equal, setup};
 use clap::Parser;
 use portable_network_archive::cli;
 use std::fs;
-use std::io::Write;
 
 #[test]
 fn split_archive() {
@@ -75,8 +74,7 @@ fn split_archive_first_chunk_exceeds_remaining() {
 
     for i in 0..5 {
         let filename = format!("{}file{}.txt", test_dir, i);
-        let mut file = fs::File::create(&filename).unwrap();
-        file.write_all(&[b'A' + i; 20]).unwrap();
+        fs::write(&filename, [b'A' + i; 20]).unwrap();
     }
 
     cli::Cli::try_parse_from([
@@ -265,8 +263,7 @@ fn split_output_renames_parts_for_file_input() {
 
     for i in 0..5 {
         let filename = format!("{test_dir}file{i}.txt");
-        let mut file = fs::File::create(&filename).unwrap();
-        file.write_all(&[b'A' + i; 20]).unwrap();
+        fs::write(&filename, [b'A' + i; 20]).unwrap();
     }
 
     cli::Cli::try_parse_from([
@@ -320,8 +317,7 @@ fn split_output_with_directory_resolves_under_out_dir() {
 
     for i in 0..5 {
         let filename = format!("{test_dir}file{i}.txt");
-        let mut file = fs::File::create(&filename).unwrap();
-        file.write_all(&[b'A' + i; 20]).unwrap();
+        fs::write(&filename, [b'A' + i; 20]).unwrap();
     }
 
     cli::Cli::try_parse_from([
@@ -399,8 +395,7 @@ fn split_part_file_without_out_dir_fails_and_keeps_original() {
     fs::create_dir_all(test_dir).unwrap();
     for i in 0..5 {
         let filename = format!("{test_dir}file{i}.txt");
-        let mut file = fs::File::create(&filename).unwrap();
-        file.write_all(&[b'A' + i; 20]).unwrap();
+        fs::write(&filename, [b'A' + i; 20]).unwrap();
     }
     cli::Cli::try_parse_from([
         "pna",
@@ -470,8 +465,7 @@ fn split_part_file_with_output_resolving_to_input_fails_and_keeps_original() {
     fs::create_dir_all(test_dir).unwrap();
     for i in 0..5 {
         let filename = format!("{test_dir}file{i}.txt");
-        let mut file = fs::File::create(&filename).unwrap();
-        file.write_all(&[b'A' + i; 20]).unwrap();
+        fs::write(&filename, [b'A' + i; 20]).unwrap();
     }
     cli::Cli::try_parse_from([
         "pna",
