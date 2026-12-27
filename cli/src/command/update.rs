@@ -1,6 +1,6 @@
 use crate::{
     cli::{
-        ArchiveFileArgs, CipherAlgorithmArgs, CompressionAlgorithmArgs, DateTime, FileOperands,
+        ArchiveInputArgs, CipherAlgorithmArgs, CompressionAlgorithmArgs, DateTime, FileOperands,
         HashAlgorithmArgs, MissingTimePolicy, PasswordArgs, SolidEntriesTransformStrategy,
         SolidEntriesTransformStrategyArgs, kdf_cost_limits,
     },
@@ -9,11 +9,11 @@ use crate::{
         core::{
             AclStrategy, ArchiveEntrySource, CollectOptions, CollectedEntry, CreateOptions,
             FflagsStrategy, KeepOptions, MacMetadataStrategy, PathFilter, PathTransformers,
-            PathnameEditor, PermissionStrategyResolver, SplitArchiveReader, StagedArchive,
-            TimeFilterResolver, TimestampStrategyResolver, TransformContext, TransformStrategy,
-            TransformStrategyKeepSolid, TransformStrategyUnSolid, Umask, XattrStrategy,
-            cmp_at_stored_precision, collect_items_from_paths, collect_split_archives,
-            create_entry, entry_option,
+            PathnameEditor, PermissionStrategyResolver, RewriteDestination, SplitArchiveReader,
+            StagedArchive, TimeFilterResolver, TimestampStrategyResolver, TransformContext,
+            TransformStrategy, TransformStrategyKeepSolid, TransformStrategyUnSolid, Umask,
+            XattrStrategy, cmp_at_stored_precision, collect_items_from_paths,
+            collect_split_archives, create_entry, entry_option,
             iter::ReorderByIndex,
             re::{bsd::SubstitutionRule, gnu::TransformRule},
             read_paths, read_paths_stdin, resolve_rewrite_output,
@@ -34,6 +34,7 @@ use std::{
 
 #[derive(Parser, Clone, Debug)]
 #[command(
+    group(ArgGroup::new("overwrite-destination").args(["file", "output"]).multiple(true)),
     group(ArgGroup::new("path-transform").args(["substitutions", "transforms"])),
     group(ArgGroup::new("read-files-from").args(["files_from", "files_from_stdin"])),
     group(
@@ -55,11 +56,12 @@ use std::{
     group(ArgGroup::new("kdf-cost-limit").args(["limit_kdf", "no_limit_kdf"])),
 )]
 pub(crate) struct UpdateCommand {
-    #[arg(long, help = "Output file path", value_hint = ValueHint::FilePath)]
+    #[arg(long, help = "Output file path (defaults to standard output when reading from standard input)", value_hint = ValueHint::FilePath)]
     output: Option<PathBuf>,
     #[arg(
         long,
         conflicts_with = "no_overwrite",
+        requires = "overwrite-destination",
         help = "Overwrite the output file (rewrite in place when --output is omitted)"
     )]
     overwrite: bool,
@@ -328,7 +330,7 @@ pub(crate) struct UpdateCommand {
     files_from: Option<PathBuf>,
     #[arg(
         long,
-        requires = "unstable",
+        requires_all = ["unstable", "file"],
         help_heading = "Unstable Options",
         help = "Read archiving files from stdin"
     )]
@@ -403,7 +405,7 @@ pub(crate) struct UpdateCommand {
     #[command(flatten)]
     pub(crate) transform_strategy: SolidEntriesTransformStrategyArgs,
     #[command(flatten)]
-    pub(crate) archive: ArchiveFileArgs,
+    pub(crate) archive: ArchiveInputArgs,
     #[command(flatten)]
     pub(crate) files: FileOperands,
     #[arg(
@@ -449,11 +451,22 @@ impl Command for UpdateCommand {
 fn update_archive(args: UpdateCommand, umask: Umask) -> anyhow::Result<()> {
     let transform_strategy = args.transform_strategy.strategy();
     let sync = args.sync;
+    if args.archive.file.is_none()
+        && args.files.files.is_empty()
+        && args.files_from.is_none()
+        && !sync
+    {
+        anyhow::bail!(
+            "at least one update source is required when reading the archive from standard input without --sync"
+        );
+    }
     let limits = kdf_cost_limits(args.limit_kdf);
     let password = ask_password(args.password)?;
-    let archive_path = &args.archive.file;
-    if !archive_path.exists() {
-        anyhow::bail!("{} is not exists", archive_path.display());
+    let archive_path = args.archive.file.as_deref();
+    if let Some(path) = archive_path
+        && !path.exists()
+    {
+        anyhow::bail!("{} is not exists", path.display());
     }
     let password = password.as_deref();
     let option = entry_option(args.compression, args.cipher, args.hash, password);
@@ -511,7 +524,7 @@ fn update_archive(args: UpdateCommand, umask: Umask) -> anyhow::Result<()> {
         ),
     };
 
-    let archives = collect_split_archives(&args.archive.file)?;
+    let archives = archive_path.map(collect_split_archives).transpose()?;
 
     let mut files = args.files.files;
     if args.files_from_stdin {
@@ -547,21 +560,79 @@ fn update_archive(args: UpdateCommand, umask: Umask) -> anyhow::Result<()> {
     let target_items = collect_items_from_paths(&files, &collect_options, &mut resolver)?;
 
     let destination = resolve_rewrite_output(archive_path, args.output, args.overwrite)?;
-    let mut staged = StagedArchive::new(destination.path, umask, destination.overwrite)?;
-    update_to_writer(
-        || SplitArchiveReader::new(archives),
-        staged.as_file_mut(),
-        password,
-        limits,
-        &create_options,
-        target_items,
-        sync,
-        missing_mtime,
-        transform_strategy,
-    )?;
+    match archives {
+        Some(archives) => update_to_destination(
+            || SplitArchiveReader::new(archives),
+            destination,
+            umask,
+            password,
+            limits,
+            &create_options,
+            target_items,
+            sync,
+            missing_mtime,
+            transform_strategy,
+        ),
+        None => update_to_destination(
+            || Ok(io::stdin().lock()),
+            destination,
+            umask,
+            password,
+            limits,
+            &create_options,
+            target_items,
+            sync,
+            missing_mtime,
+            transform_strategy,
+        ),
+    }
+}
 
-    staged.commit()?;
-
+#[allow(clippy::too_many_arguments)]
+#[hooq::hooq(anyhow)]
+fn update_to_destination<S: ArchiveEntrySource>(
+    source: impl FnOnce() -> io::Result<S>,
+    destination: RewriteDestination,
+    umask: Umask,
+    password: Option<&[u8]>,
+    limits: KdfCostLimits,
+    create_options: &CreateOptions,
+    target_items: Vec<CollectedEntry>,
+    sync: bool,
+    missing_mtime: MissingTimePolicy,
+    strategy: SolidEntriesTransformStrategy,
+) -> anyhow::Result<()> {
+    match destination {
+        RewriteDestination::File { path, overwrite } => {
+            let mut staged = StagedArchive::new(path, umask, overwrite)?;
+            update_to_writer(
+                source,
+                staged.as_file_mut(),
+                password,
+                limits,
+                create_options,
+                target_items,
+                sync,
+                missing_mtime,
+                strategy,
+            )?;
+            staged.commit()?;
+        }
+        RewriteDestination::Stdout => {
+            update_to_writer(
+                source,
+                io::stdout().lock(),
+                password,
+                limits,
+                create_options,
+                target_items,
+                sync,
+                missing_mtime,
+                strategy,
+            )?
+            .flush()?;
+        }
+    }
     Ok(())
 }
 

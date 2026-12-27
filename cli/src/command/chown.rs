@@ -1,5 +1,5 @@
 use crate::{
-    cli::{ArchiveFileArgs, PasswordArgs, SolidEntriesTransformStrategyArgs, kdf_cost_limits},
+    cli::{ArchiveInputArgs, PasswordArgs, SolidEntriesTransformStrategyArgs, kdf_cost_limits},
     command::{
         Command, ask_password,
         core::{
@@ -17,10 +17,13 @@ use pna::NormalEntry;
 use std::{borrow::Cow, io, ops::Not, path::PathBuf, str::FromStr};
 
 #[derive(Parser, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
-#[command(group(ArgGroup::new("kdf-cost-limit").args(["limit_kdf", "no_limit_kdf"])))]
+#[command(
+    group(ArgGroup::new("kdf-cost-limit").args(["limit_kdf", "no_limit_kdf"])),
+    group(ArgGroup::new("overwrite-destination").args(["file", "output"]).multiple(true)),
+)]
 pub(crate) struct ChownCommand {
     #[command(flatten)]
-    archive: ArchiveFileArgs,
+    archive: ArchiveInputArgs,
     #[arg(help = "owner[:group]|:group")]
     owner: RawOwnership,
     #[arg(long, help = "force numeric owner and group IDs (no name resolution)")]
@@ -37,11 +40,12 @@ pub(crate) struct ChownCommand {
     no_owner_lookup: (),
     #[arg(value_hint = ValueHint::AnyPath)]
     files: Vec<String>,
-    #[arg(long, help = "Output file path", value_hint = ValueHint::FilePath)]
+    #[arg(long, help = "Output file path (defaults to standard output when reading from standard input)", value_hint = ValueHint::FilePath)]
     output: Option<PathBuf>,
     #[arg(
         long,
         conflicts_with = "no_overwrite",
+        requires = "overwrite-destination",
         help = "Overwrite the output file (rewrite in place when --output is omitted)"
     )]
     overwrite: bool,
@@ -78,9 +82,15 @@ impl Command for ChownCommand {
 
 #[hooq::hooq(anyhow)]
 fn archive_chown(args: ChownCommand, umask: Umask) -> anyhow::Result<()> {
+    let no_targets = args.files.is_empty();
+    if no_targets && args.archive.file.is_none() {
+        anyhow::bail!(
+            "at least one target is required when reading the archive from standard input"
+        );
+    }
     let limits = kdf_cost_limits(args.limit_kdf);
     let password = ask_password(args.password)?;
-    if args.files.is_empty() {
+    if no_targets {
         return Ok(());
     }
     let globs = GlobPatterns::new(args.files.iter().map(|p| p.as_ref()))?;
@@ -88,9 +98,10 @@ fn archive_chown(args: ChownCommand, umask: Umask) -> anyhow::Result<()> {
     let owner = args
         .owner
         .lookup_platform_owner(args.numeric_owner, args.owner_lookup)?;
-    let destination = resolve_rewrite_output(&args.archive.file, args.output, args.overwrite)?;
+    let destination =
+        resolve_rewrite_output(args.archive.file.as_deref(), args.output, args.overwrite)?;
     execute_archive_transform(
-        &args.archive.file,
+        args.archive.file.as_deref(),
         destination,
         umask,
         password.as_deref(),

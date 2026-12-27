@@ -1,5 +1,5 @@
 use crate::{
-    cli::{ArchiveFileArgs, PasswordArgs, SolidEntriesTransformStrategyArgs, kdf_cost_limits},
+    cli::{ArchiveInputArgs, PasswordArgs, SolidEntriesTransformStrategyArgs, kdf_cost_limits},
     command::{
         Command, ask_password,
         core::{
@@ -33,7 +33,7 @@ pub(crate) struct MigrateCommand {
     )]
     no_limit_kdf: (),
     #[command(flatten)]
-    archive: ArchiveFileArgs,
+    archive: ArchiveInputArgs,
     #[arg(long, help = "Output file path", value_hint = ValueHint::AnyPath)]
     output: PathBuf,
     #[arg(
@@ -62,10 +62,13 @@ impl Command for MigrateCommand {
 fn migrate_metadata(args: MigrateCommand, umask: Umask) -> anyhow::Result<()> {
     let limits = kdf_cost_limits(args.limit_kdf);
     let password = ask_password(args.password)?;
-    let destination =
-        resolve_rewrite_output(&args.archive.file, Some(args.output), args.overwrite)?;
+    let destination = resolve_rewrite_output(
+        args.archive.file.as_deref(),
+        Some(args.output),
+        args.overwrite,
+    )?;
     execute_archive_transform(
-        &args.archive.file,
+        args.archive.file.as_deref(),
         destination,
         umask,
         password.as_deref(),

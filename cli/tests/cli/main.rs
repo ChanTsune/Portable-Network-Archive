@@ -40,6 +40,8 @@ mod sort;
 mod split;
 #[cfg(not(target_family = "wasm"))]
 mod stdio_read;
+#[cfg(not(target_family = "wasm"))]
+mod stdio_rewrite;
 mod strip;
 mod update;
 #[cfg(not(target_family = "wasm"))]

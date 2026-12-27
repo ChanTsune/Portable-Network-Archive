@@ -1,13 +1,13 @@
 use crate::{
     cli::{
-        ArchiveFileArgs, PasswordArgs, SolidEntriesTransformStrategy,
+        ArchiveInputArgs, PasswordArgs, SolidEntriesTransformStrategy,
         SolidEntriesTransformStrategyArgs, kdf_cost_limits,
     },
     command::{
         Command, ask_password,
         core::{
-            ArchiveEntrySource, SplitArchiveReader, StagedArchive, Umask, collect_split_archives,
-            resolve_rewrite_output,
+            ArchiveEntrySource, RewriteDestination, SplitArchiveReader, StagedArchive, Umask,
+            collect_split_archives, resolve_rewrite_output,
         },
     },
 };
@@ -16,7 +16,7 @@ use pna::{Archive, KdfCostLimits, NormalEntry, ReadEntry, SolidEntryBuilder, Wri
 use std::{
     borrow::Cow,
     fmt::{self, Display, Formatter},
-    io,
+    io::{self, Write},
     path::PathBuf,
     str::FromStr,
 };
@@ -126,15 +126,19 @@ impl FromStr for SortKey {
 }
 
 #[derive(Parser, Clone, Eq, PartialEq, Hash, Debug)]
-#[command(group(ArgGroup::new("kdf-cost-limit").args(["limit_kdf", "no_limit_kdf"])))]
+#[command(
+    group(ArgGroup::new("kdf-cost-limit").args(["limit_kdf", "no_limit_kdf"])),
+    group(ArgGroup::new("overwrite-destination").args(["file", "output"]).multiple(true)),
+)]
 pub(crate) struct SortCommand {
     #[command(flatten)]
-    archive: ArchiveFileArgs,
-    #[arg(long, help = "Output archive file path", value_hint = ValueHint::FilePath)]
+    archive: ArchiveInputArgs,
+    #[arg(long, help = "Output archive file path (defaults to standard output when reading from standard input)", value_hint = ValueHint::FilePath)]
     output: Option<PathBuf>,
     #[arg(
         long,
         conflicts_with = "no_overwrite",
+        requires = "overwrite-destination",
         help = "Overwrite the output file (rewrite in place when --output is omitted)"
     )]
     overwrite: bool,
@@ -181,29 +185,67 @@ impl Command for SortCommand {
 fn sort_archive(args: SortCommand, umask: Umask) -> anyhow::Result<()> {
     let limits = kdf_cost_limits(args.limit_kdf);
     let password = ask_password(args.password)?;
-    let archives = collect_split_archives(&args.archive.file)?;
-    let mut source = SplitArchiveReader::new(archives)?;
-    let sorted = collect_sorted_entries(
-        &mut source,
-        &args.by,
-        password.as_deref(),
-        limits,
-        args.transform_strategy.strategy(),
-    )?;
+    let archive = args.archive.file.as_deref();
+    let destination = || resolve_rewrite_output(archive, args.output, args.overwrite);
+    match archive {
+        Some(path) => sort_to_destination(
+            SplitArchiveReader::new(collect_split_archives(path)?)?,
+            &args.by,
+            password.as_deref(),
+            limits,
+            args.transform_strategy.strategy(),
+            umask,
+            destination,
+        ),
+        None => {
+            let destination = destination()?;
+            sort_to_destination(
+                io::stdin().lock(),
+                &args.by,
+                password.as_deref(),
+                limits,
+                args.transform_strategy.strategy(),
+                umask,
+                || Ok(destination),
+            )
+        }
+    }
+}
 
-    let destination = resolve_rewrite_output(&args.archive.file, args.output, args.overwrite)?;
-    let mut staged = StagedArchive::new(destination.path, umask, destination.overwrite)?;
-    let mut archive = Archive::write_header(staged.as_file_mut())?;
-    for entry in sorted {
+#[hooq::hooq(anyhow)]
+fn sort_to_destination(
+    mut source: impl ArchiveEntrySource,
+    keys: &[SortKey],
+    password: Option<&[u8]>,
+    limits: KdfCostLimits,
+    strategy: SolidEntriesTransformStrategy,
+    umask: Umask,
+    destination: impl FnOnce() -> anyhow::Result<RewriteDestination>,
+) -> anyhow::Result<()> {
+    let sorted = collect_sorted_entries(&mut source, keys, password, limits, strategy)?;
+    match destination()? {
+        RewriteDestination::File { path, overwrite } => {
+            let mut staged = StagedArchive::new(path, umask, overwrite)?;
+            write_sorted_entries(staged.as_file_mut(), sorted)?;
+            drop(source);
+            staged.commit()?;
+        }
+        RewriteDestination::Stdout => {
+            write_sorted_entries(io::stdout().lock(), sorted)?.flush()?;
+        }
+    }
+    Ok(())
+}
+
+fn write_sorted_entries<W: Write>(
+    writer: W,
+    entries: Vec<ReadEntry<Cow<'_, [u8]>>>,
+) -> io::Result<W> {
+    let mut archive = Archive::write_header(writer)?;
+    for entry in entries {
         archive.add_entry(entry)?;
     }
-    archive.finalize()?;
-
-    drop(source);
-
-    staged.commit()?;
-
-    Ok(())
+    archive.finalize()
 }
 
 fn collect_sorted_entries<'s>(

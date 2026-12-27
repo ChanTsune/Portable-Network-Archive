@@ -1,6 +1,6 @@
 use crate::{
     cli::{
-        ArchiveFileArgs, FileOperands, PasswordArgs, SolidEntriesTransformStrategyArgs,
+        ArchiveInputArgs, FileOperands, PasswordArgs, SolidEntriesTransformStrategyArgs,
         kdf_cost_limits,
     },
     command::{
@@ -18,6 +18,7 @@ use std::{borrow::Cow, io, path::PathBuf};
 
 #[derive(Parser, Clone, Eq, PartialEq, Hash, Debug)]
 #[command(
+    group(ArgGroup::new("overwrite-destination").args(["file", "output"]).multiple(true)),
     group(ArgGroup::new("read-files-from").args(["files_from", "files_from_stdin"])),
     group(
         ArgGroup::new("from-input")
@@ -28,11 +29,12 @@ use std::{borrow::Cow, io, path::PathBuf};
     group(ArgGroup::new("kdf-cost-limit").args(["limit_kdf", "no_limit_kdf"])),
 )]
 pub(crate) struct DeleteCommand {
-    #[arg(long, help = "Output file path", value_hint = ValueHint::FilePath)]
+    #[arg(long, help = "Output file path (defaults to standard output when reading from standard input)", value_hint = ValueHint::FilePath)]
     output: Option<PathBuf>,
     #[arg(
         long,
         conflicts_with = "no_overwrite",
+        requires = "overwrite-destination",
         help = "Overwrite the output file (rewrite in place when --output is omitted)"
     )]
     overwrite: bool,
@@ -54,7 +56,7 @@ pub(crate) struct DeleteCommand {
     files_from: Option<PathBuf>,
     #[arg(
         long,
-        requires = "unstable",
+        requires_all = ["unstable", "file"],
         help_heading = "Unstable Options",
         help = "Read deleting files from stdin"
     )]
@@ -111,7 +113,7 @@ pub(crate) struct DeleteCommand {
     #[command(flatten)]
     pub(crate) transform_strategy: SolidEntriesTransformStrategyArgs,
     #[command(flatten)]
-    archive: ArchiveFileArgs,
+    archive: ArchiveInputArgs,
     #[command(flatten)]
     files: FileOperands,
 }
@@ -125,6 +127,11 @@ impl Command for DeleteCommand {
 
 #[hooq::hooq(anyhow)]
 fn delete_file_from_archive(args: DeleteCommand, umask: Umask) -> anyhow::Result<()> {
+    if args.archive.file.is_none() && args.files.files.is_empty() && args.files_from.is_none() {
+        anyhow::bail!(
+            "at least one target is required when reading the archive from standard input"
+        );
+    }
     let limits = kdf_cost_limits(args.limit_kdf);
     let password = ask_password(args.password)?;
     let mut files = args.files.files;
@@ -147,9 +154,10 @@ fn delete_file_from_archive(args: DeleteCommand, umask: Umask) -> anyhow::Result
         exclude.iter().map(|s| s.as_str()).chain(vcs_patterns),
     );
 
-    let destination = resolve_rewrite_output(&args.archive.file, args.output, args.overwrite)?;
+    let destination =
+        resolve_rewrite_output(args.archive.file.as_deref(), args.output, args.overwrite)?;
     execute_archive_transform(
-        &args.archive.file,
+        args.archive.file.as_deref(),
         destination,
         umask,
         password.as_deref(),
