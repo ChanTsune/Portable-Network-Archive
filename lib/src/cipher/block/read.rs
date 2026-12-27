@@ -468,7 +468,7 @@ mod tests {
         assert_eq!(out, plaintext);
 
         let reader = InterruptingReader {
-            inner: PartialReader::new(ciphertext.clone(), std::iter::repeat(5)),
+            inner: PartialReader::new(ciphertext, std::iter::repeat(5)),
             armed: true,
         };
         let mut dec =
