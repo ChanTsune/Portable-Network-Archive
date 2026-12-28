@@ -12,8 +12,7 @@ struct Part(Rc<RefCell<Vec<u8>>>);
 
 impl Write for Part {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.borrow_mut().extend_from_slice(buf);
-        Ok(buf.len())
+        self.0.borrow_mut().write(buf)
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
