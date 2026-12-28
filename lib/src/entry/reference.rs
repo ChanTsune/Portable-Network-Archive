@@ -386,6 +386,15 @@ impl TryFrom<Cow<'_, Path>> for EntryReference {
     }
 }
 
+impl TryFrom<&[u8]> for EntryReference {
+    type Error = EntryReferenceError;
+
+    #[inline]
+    fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
+        Ok(Self::from(str::from_utf8(value)?))
+    }
+}
+
 impl Display for EntryReference {
     #[inline]
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -629,6 +638,16 @@ mod tests {
         assert_eq!(
             "./foo",
             EntryReference::from_utf8_preserve_root("./foo").sanitize()
+        );
+    }
+
+    #[test]
+    fn try_from_bytes() {
+        let invalid_utf8: &[u8] = &[0x74, 0x65, 0x73, 0x74, 0xFF, 0x2E, 0x74, 0x78, 0x74];
+        assert!(EntryReference::try_from(invalid_utf8).is_err());
+        assert_eq!(
+            "../test.txt",
+            EntryReference::try_from(b"../test.txt".as_slice()).unwrap()
         );
     }
 
