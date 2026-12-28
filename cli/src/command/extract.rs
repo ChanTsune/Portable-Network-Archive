@@ -665,15 +665,14 @@ where
                     _ => {
                         let path = build_output_path(args.out_dir.as_deref(), name.as_path());
                         let ticket = args.ordered_path_locks.register(&path);
-                        let item_path = item.name().to_string();
                         if sequential {
                             let _guard = ticket.wait_for_turn();
                             let error_path = if fast_read {
-                                item_path.as_str()
+                                item.name().as_str()
                             } else {
                                 name.as_str()
                             };
-                            extract_file_entry(item, &name, read_options, args).map_err(|e| {
+                            extract_file_entry(&item, &name, read_options, args).map_err(|e| {
                                 io::Error::new(e.kind(), format!("extracting {}: {e}", error_path))
                             })?;
                         } else {
@@ -681,8 +680,8 @@ where
                             s.spawn_fifo(move |_| {
                                 let _guard = ticket.wait_for_turn();
                                 tx.send(
-                                    extract_file_entry(item, &name, read_options, args)
-                                        .with_context(|| format!("extracting {}", item_path)),
+                                    extract_file_entry(&item, &name, read_options, args)
+                                        .with_context(|| format!("extracting {}", item.name())),
                                 )
                                 .unwrap_or_else(|_| {
                                     unreachable!("receiver is held by scope owner")
@@ -794,13 +793,12 @@ where
                 _ => {
                     let path = build_output_path(args.out_dir.as_deref(), name.as_path());
                     let ticket = args.ordered_path_locks.register(&path);
-                    let item_path = item.name().to_string();
                     let tx = tx.clone();
                     s.spawn_fifo(move |_| {
                         let _guard = ticket.wait_for_turn();
                         tx.send(
-                            extract_file_entry(item, &name, read_options, args)
-                                .with_context(|| format!("extracting {}", item_path)),
+                            extract_file_entry(&item, &name, read_options, args)
+                                .with_context(|| format!("extracting {}", item.name())),
                         )
                         .unwrap_or_else(|_| unreachable!("receiver is held by scope owner"));
                     });
@@ -1255,7 +1253,7 @@ where
 /// [`PathOrderGuard`](crate::command::core::path_lock::PathOrderGuard) for the entry's
 /// output path to guarantee archive-order writes.
 pub(crate) fn extract_file_entry<'a, T>(
-    item: NormalEntry<T>,
+    item: &NormalEntry<T>,
     item_path: &EntryName,
     read_options: &'a ReadOptions,
     OutputOption {
@@ -1281,7 +1279,7 @@ where
         return Ok(());
     }
     let Some((path, remove_existing)) = prepare_extraction(
-        &item,
+        item,
         item_path,
         out_dir.as_deref(),
         *overwrite_strategy,
@@ -1314,7 +1312,7 @@ where
         restore_timestamps(&mut file, item.metadata(), keep_options)?;
     }
 
-    restore_metadata(&item, &path, keep_options)?;
+    restore_metadata(item, &path, keep_options)?;
     log::debug!("end: {}", path.display());
     Ok(())
 }
