@@ -67,16 +67,12 @@ fn is_part_n(ext: &std::ffi::OsStr) -> bool {
 }
 
 #[inline]
-fn with_part_n<P: AsRef<Path>>(p: P, n: usize) -> PathBuf {
+fn with_part_n(p: &Path, n: usize) -> PathBuf {
     #[inline]
     fn with_ext(p: &Path, n: usize) -> PathBuf {
         if let Some(file_name) = p.file_name() {
             let file_name = Path::new(file_name);
-            if let Some(extension) = file_name
-                .extension()
-                .filter(|extension| !extension.is_empty())
-                && is_part_n(extension)
-            {
+            if file_name.extension().is_some_and(is_part_n) {
                 return file_name.with_extension(format!("part{n}"));
             }
         }
@@ -95,7 +91,6 @@ fn with_part_n<P: AsRef<Path>>(p: P, n: usize) -> PathBuf {
         part.push(extension);
         file_name.with_extension(part)
     }
-    let p = p.as_ref();
     if let Some(parent) = p.parent() {
         parent.join(with_ext(p, n))
     } else {
@@ -104,39 +99,23 @@ fn with_part_n<P: AsRef<Path>>(p: P, n: usize) -> PathBuf {
 }
 
 #[inline]
-fn remove_part_n<P: AsRef<Path>>(path: P) -> PathBuf {
-    #[inline]
-    fn inner(path: &Path) -> PathBuf {
-        let Some(file_name) = path.file_name() else {
-            return PathBuf::from(path);
-        };
-        let parent = path.parent();
-        let file_name = PathBuf::from(file_name);
-        let removed = if let Some(extension) = file_name.extension() {
-            if is_part_n(extension) {
-                PathBuf::from(file_name.file_stem().unwrap())
-            } else {
-                let stem = PathBuf::from(file_name.file_stem().unwrap());
-                if let Some(may) = stem.extension() {
-                    if is_part_n(may) {
-                        stem.with_extension(extension)
-                    } else {
-                        file_name
-                    }
-                } else {
-                    file_name
-                }
-            }
-        } else {
-            file_name
-        };
-        if let Some(parent) = parent {
-            parent.join(removed)
-        } else {
-            removed
+fn remove_part_n(p: &Path) -> PathBuf {
+    let Some(file_name) = p.file_name() else {
+        return p.to_path_buf();
+    };
+    let file_name = Path::new(file_name);
+    let removed = match (file_name.file_stem(), file_name.extension()) {
+        (Some(stem), Some(ext)) if is_part_n(ext) => PathBuf::from(stem),
+        (Some(stem), Some(ext)) if Path::new(stem).extension().is_some_and(is_part_n) => {
+            Path::new(stem).with_extension(ext)
         }
+        _ => file_name.to_path_buf(),
+    };
+    if let Some(parent) = p.parent() {
+        parent.join(removed)
+    } else {
+        removed
     }
-    inner(path.as_ref())
 }
 
 #[cfg(test)]
@@ -182,6 +161,7 @@ mod tests {
             Path::new("a.part1.part2.pna").with_part(3),
             Path::new("a.part1.part3.pna")
         );
+        assert_eq!(Path::new("a.part1.").with_part(3), Path::new("a.part3"));
     }
 
     #[test]
@@ -230,6 +210,10 @@ mod tests {
             Path::new("foo.pna")
         );
         assert_eq!(
+            Path::new("foo.part1.part2.pna").remove_part(),
+            Path::new("foo.part1.pna")
+        );
+        assert_eq!(
             Path::new("dir/foo.part1.pna").remove_part(),
             Path::new("dir/foo.pna")
         );
@@ -244,6 +228,11 @@ mod tests {
         assert_eq!(Path::new("foo").remove_part(), Path::new("foo"));
         assert_eq!(Path::new("dir/foo").remove_part(), Path::new("dir/foo"));
         assert_eq!(Path::new("foo.part1").remove_part(), Path::new("foo"));
+        assert_eq!(
+            Path::new("foo.part1.part2").remove_part(),
+            Path::new("foo.part1")
+        );
+        assert_eq!(Path::new("foo.part1.").remove_part(), Path::new("foo"));
         assert_eq!(
             Path::new("dir/foo.part1").remove_part(),
             Path::new("dir/foo")
@@ -260,6 +249,31 @@ mod tests {
             Path::new("archive.tar.part1.gz").remove_part(),
             Path::new("archive.tar.gz")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn part_names_preserve_non_utf8_components() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let part = Path::new(OsStr::from_bytes(b"dir/\xff.part1.\xff"));
+        assert_eq!(
+            part.with_part(2).as_os_str().as_bytes(),
+            b"dir/\xff.part2.\xff"
+        );
+        assert_eq!(part.remove_part().as_os_str().as_bytes(), b"dir/\xff.\xff");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn part_names_preserve_windows_drive_paths() {
+        let part = Path::new(r"C:\dir\archive.part1.pna");
+        assert_eq!(part.with_part(2).as_os_str(), r"C:\dir\archive.part2.pna");
+        assert_eq!(part.remove_part().as_os_str(), r"C:\dir\archive.pna");
+
+        let part = Path::new(r"C:archive.part1.pna");
+        assert_eq!(part.with_part(2).as_os_str(), r"C:archive.part2.pna");
+        assert_eq!(part.remove_part().as_os_str(), r"C:archive.pna");
     }
 
     #[test]
