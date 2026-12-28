@@ -34,11 +34,11 @@ fn chunk_list_long_shows_body() {
     assert!(output.len() > 50, "Output should be longer with body data");
     // Verify AHED and AEND chunks are present
     assert!(
-        output.windows(4).any(|w| w == b"AHED"),
+        output.array_windows::<4>().any(|w| w == b"AHED"),
         "Output should contain AHED chunk"
     );
     assert!(
-        output.windows(4).any(|w| w == b"AEND"),
+        output.array_windows::<4>().any(|w| w == b"AEND"),
         "Output should contain AEND chunk"
     );
 }
@@ -74,11 +74,11 @@ fn chunk_list_long_shows_hex_offsets() {
     );
     // Verify file entry chunks are present
     assert!(
-        output.windows(4).any(|w| w == b"FHED"),
+        output.array_windows::<4>().any(|w| w == b"FHED"),
         "Output should contain FHED chunk"
     );
     assert!(
-        output.windows(4).any(|w| w == b"FDAT"),
+        output.array_windows::<4>().any(|w| w == b"FDAT"),
         "Output should contain FDAT chunk"
     );
 }
@@ -109,11 +109,11 @@ fn chunk_list_long_short_form() {
     // Short form -l should produce same output as --long
     assert!(output.len() > 50, "Output should be longer with body data");
     assert!(
-        output.windows(4).any(|w| w == b"AHED"),
+        output.array_windows::<4>().any(|w| w == b"AHED"),
         "Output should contain AHED chunk"
     );
     assert!(
-        output.windows(4).any(|w| w == b"AEND"),
+        output.array_windows::<4>().any(|w| w == b"AEND"),
         "Output should contain AEND chunk"
     );
 }

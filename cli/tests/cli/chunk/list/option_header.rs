@@ -91,11 +91,11 @@ fn chunk_list_header_with_long() {
     );
     // Verify chunk types are present
     assert!(
-        output.windows(4).any(|w| w == b"AHED"),
+        output.array_windows::<4>().any(|w| w == b"AHED"),
         "Output should contain AHED chunk"
     );
     assert!(
-        output.windows(4).any(|w| w == b"AEND"),
+        output.array_windows::<4>().any(|w| w == b"AEND"),
         "Output should contain AEND chunk"
     );
 }
