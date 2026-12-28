@@ -95,7 +95,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: $/.github/actions/setup-rust
+      - id: install_rust
+        uses: $/.github/actions/setup-rust
+      # Match the stable ubuntu-latest cache in test.yml.
+      - name: Restore Tier 1 release build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/*
+            !target/tmp
+          key: "ubuntu-latest-${{ steps.install_rust.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}"
+          restore-keys: "ubuntu-latest-${{ steps.install_rust.outputs.version }}"
       - name: Install dependencies
         run: |
           sudo apt update
@@ -105,6 +115,8 @@ jobs:
           chmod +x tests/bats/setup.sh
           ./tests/bats/setup.sh
       - name: Install cli
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           cargo install --locked --all-features --path cli
       - name: Run CLI tests
