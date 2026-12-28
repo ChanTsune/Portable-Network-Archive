@@ -200,17 +200,6 @@ impl OpaqueEntryBuilder {
         self
     }
 
-    /// Sets whether to store the raw file size in the entry metadata.
-    ///
-    /// The size is recorded only for entries whose data kind is
-    /// [`DataKind::FILE`]. When `true` (the default), the raw file size is
-    /// recorded for such entries; when `false`, it is omitted.
-    #[inline]
-    pub fn store_file_size(&mut self, store: bool) -> &mut Self {
-        self.store_file_size = store;
-        self
-    }
-
     /// Adds an extra chunk to the entry.
     #[inline]
     pub fn add_extra_chunk<T: Into<RawChunk>>(&mut self, chunk: T) -> &mut Self {
@@ -248,6 +237,17 @@ impl OpaqueEntryBuilder {
             .get_mut()
             .get_mut()
             .set_max_chunk_size(size.get() as usize);
+        self
+    }
+
+    /// Sets whether to store the raw file size in the entry metadata.
+    ///
+    /// The size is recorded only for entries whose data kind is
+    /// [`DataKind::FILE`]. When `true` (the default), the raw file size is
+    /// recorded for such entries; when `false`, it is omitted.
+    #[inline]
+    pub fn store_file_size(&mut self, store: bool) -> &mut Self {
+        self.store_file_size = store;
         self
     }
 

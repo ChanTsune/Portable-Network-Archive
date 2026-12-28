@@ -1,12 +1,9 @@
 //! Builder for regular file entries.
-use crate::entry::builder::{EntryBuilderCore, data_writer};
+use crate::entry::builder::OpaqueEntryBuilder;
 use crate::{
-    Metadata, NormalEntry, WriteOptions,
+    DataKind, Metadata, NormalEntry, WriteOptions,
     chunk::RawChunk,
-    cipher::CipherWriter,
-    compress::CompressionWriter,
-    entry::{EntryHeader, EntryName, WriteOption},
-    util::io::{FlattenWriter, TryIntoInner},
+    entry::{EntryName, WriteOption},
 };
 #[cfg(feature = "unstable-async")]
 use futures_io::AsyncWrite;
@@ -39,10 +36,7 @@ use std::{
 /// # }
 /// ```
 pub struct FileEntryBuilder {
-    core: EntryBuilderCore,
-    data: CompressionWriter<CipherWriter<FlattenWriter>>,
-    store_file_size: bool,
-    file_size: u128,
+    inner: OpaqueEntryBuilder,
 }
 
 impl FileEntryBuilder {
@@ -63,20 +57,8 @@ impl FileEntryBuilder {
     /// Returns an error if the compression or encryption writer cannot be initialized.
     #[inline]
     pub fn new_with_options(name: EntryName, option: impl WriteOption) -> io::Result<Self> {
-        let header = EntryHeader::for_file(
-            option.compression(),
-            option.encryption(),
-            option.cipher_mode(),
-            name,
-        );
-        let (writer, prefix, phsf) = data_writer(option, &header.to_bytes())?;
-        let mut core = EntryBuilderCore::new(header);
-        core.set_cipher(prefix, phsf);
         Ok(Self {
-            core,
-            data: writer,
-            store_file_size: true,
-            file_size: 0,
+            inner: OpaqueEntryBuilder::new_with_options(name, DataKind::FILE, option)?,
         })
     }
 
@@ -87,14 +69,14 @@ impl FileEntryBuilder {
     /// data.
     #[inline]
     pub fn metadata(&mut self, metadata: Metadata) -> &mut Self {
-        self.core.metadata(metadata);
+        self.inner.metadata(metadata);
         self
     }
 
     /// Adds an extra chunk to the entry.
     #[inline]
     pub fn add_extra_chunk<T: Into<RawChunk>>(&mut self, chunk: T) -> &mut Self {
-        self.core.add_extra_chunk(chunk);
+        self.inner.add_extra_chunk(chunk);
         self
     }
 
@@ -103,11 +85,7 @@ impl FileEntryBuilder {
     /// The default is [`u32::MAX`] bytes.
     #[inline]
     pub fn max_chunk_size(&mut self, size: NonZeroU32) -> &mut Self {
-        self.core.set_max_chunk_size(size);
-        self.data
-            .get_mut()
-            .get_mut()
-            .set_max_chunk_size(size.get() as usize);
+        self.inner.max_chunk_size(size);
         self
     }
 
@@ -117,7 +95,7 @@ impl FileEntryBuilder {
     /// `false`, it is omitted.
     #[inline]
     pub fn store_file_size(&mut self, store: bool) -> &mut Self {
-        self.store_file_size = store;
+        self.inner.store_file_size(store);
         self
     }
 
@@ -129,23 +107,19 @@ impl FileEntryBuilder {
     #[inline]
     #[must_use = "building an entry without using it is wasteful"]
     pub fn build(self) -> io::Result<NormalEntry> {
-        let data = self.data.try_into_inner()?.try_into_inner()?.inner;
-        let raw_file_size = self.store_file_size.then_some(self.file_size);
-        Ok(self.core.build(data, raw_file_size))
+        self.inner.build()
     }
 }
 
 impl Write for FileEntryBuilder {
     #[inline]
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.data
-            .write(buf)
-            .inspect(|len| self.file_size += *len as u128)
+        self.inner.write(buf)
     }
 
     #[inline]
     fn flush(&mut self) -> io::Result<()> {
-        self.data.flush()
+        self.inner.flush()
     }
 }
 
@@ -154,19 +128,19 @@ impl AsyncWrite for FileEntryBuilder {
     #[inline]
     fn poll_write(
         self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
+        cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Poll::Ready(self.get_mut().write(buf))
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
     }
 
     #[inline]
-    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(self.get_mut().flush())
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
     }
 
     #[inline]
-    fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_close(cx)
     }
 }
