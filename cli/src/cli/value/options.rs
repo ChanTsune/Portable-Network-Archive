@@ -40,47 +40,39 @@ impl FromStr for ArchiveOptions {
                 continue;
             }
 
-            let Some((left, value)) = param.split_once('=') else {
+            let Some((key, value)) = param.split_once('=') else {
                 return Err(format!(
                     "Invalid option format `{param}`, expected key=value"
                 ));
             };
 
-            if let Some((module, key)) = left.split_once(':') {
-                match (module, key) {
-                    ("deflate", "compression-level") => {
-                        result.deflate_compression_level = Some(
-                            value
-                                .parse()
-                                .map_err(|e| format!("deflate:compression-level: {e}"))?,
-                        );
-                    }
-                    ("zstd", "compression-level") => {
-                        result.zstd_compression_level = Some(
-                            value
-                                .parse()
-                                .map_err(|e| format!("zstd:compression-level: {e}"))?,
-                        );
-                    }
-                    ("xz", "compression-level") => {
-                        result.xz_compression_level = Some(
-                            value
-                                .parse()
-                                .map_err(|e| format!("xz:compression-level: {e}"))?,
-                        );
-                    }
-                    (module, key) => {
-                        return Err(format!("Unknown option `{module}:{key}`"));
-                    }
+            match key {
+                "compression-level" => {
+                    result.compression_level = Some(parse_global_compression_level(value)?);
                 }
-            } else {
-                match left {
-                    "compression-level" => {
-                        result.compression_level = Some(parse_global_compression_level(value)?);
-                    }
-                    key => {
-                        return Err(format!("Unknown option `{key}`"));
-                    }
+                "deflate:compression-level" => {
+                    result.deflate_compression_level = Some(
+                        value
+                            .parse()
+                            .map_err(|e| format!("deflate:compression-level: {e}"))?,
+                    );
+                }
+                "zstd:compression-level" => {
+                    result.zstd_compression_level = Some(
+                        value
+                            .parse()
+                            .map_err(|e| format!("zstd:compression-level: {e}"))?,
+                    );
+                }
+                "xz:compression-level" => {
+                    result.xz_compression_level = Some(
+                        value
+                            .parse()
+                            .map_err(|e| format!("xz:compression-level: {e}"))?,
+                    );
+                }
+                _ => {
+                    return Err(format!("Unknown option `{key}`"));
                 }
             }
         }
