@@ -333,9 +333,10 @@ fn create_entry_from_mtree(
                 "Skipping unsupported file type in mtree (block/char device, fifo, or socket): {}",
                 entry_path.display()
             );
-            Ok(None)
+            return Ok(None);
         }
     }
+    .map(Some)
 }
 
 /// Fetches metadata for a path, formatting errors with the path for context.
@@ -364,7 +365,7 @@ fn create_file_entry(
     metadata: &fs::Metadata,
     option: &WriteOptions,
     keep_options: &KeepOptions,
-) -> io::Result<Option<NormalEntry>> {
+) -> io::Result<NormalEntry> {
     let mut entry = FileEntryBuilder::new_with_options(entry_name, option)?;
 
     let file = fs::File::open(source_path)?;
@@ -372,7 +373,7 @@ fn create_file_entry(
     io::copy(&mut reader, &mut entry)?;
 
     entry.metadata(build_mtree_metadata(mtree_entry, metadata, keep_options)?);
-    entry.build().map(Some)
+    entry.build()
 }
 
 /// Creates a directory entry from mtree specification.
@@ -381,20 +382,19 @@ fn create_dir_entry(
     source_path: &Path,
     mtree_entry: &MtreeEntry,
     keep_options: &KeepOptions,
-) -> io::Result<Option<NormalEntry>> {
+) -> io::Result<NormalEntry> {
     let mut entry = DirEntryBuilder::new(entry_name);
 
     let metadata = match fs::metadata(source_path) {
-        Ok(meta) => meta,
+        Ok(meta) => build_mtree_metadata(mtree_entry, &meta, keep_options),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            entry.metadata(build_mtree_metadata_without_fs(mtree_entry, keep_options)?);
-            return entry.build().map(Some);
+            build_mtree_metadata_without_fs(mtree_entry, keep_options)
         }
-        Err(e) => return Err(e),
-    };
+        Err(e) => Err(e),
+    }?;
 
-    entry.metadata(build_mtree_metadata(mtree_entry, &metadata, keep_options)?);
-    entry.build().map(Some)
+    entry.metadata(metadata);
+    entry.build()
 }
 
 /// Creates a symlink entry from mtree specification.
@@ -405,7 +405,7 @@ fn create_symlink_entry(
     pathname_editor: &PathnameEditor,
     metadata: &fs::Metadata,
     keep_options: &KeepOptions,
-) -> io::Result<Option<NormalEntry>> {
+) -> io::Result<NormalEntry> {
     let link_target = if let Some(link) = mtree_entry.link() {
         pathname_editor.edit_symlink(link)
     } else {
@@ -415,7 +415,7 @@ fn create_symlink_entry(
     let mut entry = SymlinkEntryBuilder::new(entry_name, link_target)?;
 
     entry.metadata(build_mtree_metadata(mtree_entry, metadata, keep_options)?);
-    entry.build().map(Some)
+    entry.build()
 }
 
 /// Builds metadata from mtree entry, with filesystem metadata as fallback.
