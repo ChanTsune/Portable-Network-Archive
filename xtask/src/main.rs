@@ -59,7 +59,7 @@ struct DocgenArgs {
 
 #[derive(Parser)]
 struct Tar2pnaArgs {
-    /// Input tar archive path (.tar, .tar.gz, .tar.bz2, .tar.xz, .tar.lzma, .tar.lz4, .tar.zst, .tar.Z)
+    /// Input tar archive path (.tar, .tar.gz, .tar.bz2, .tar.xz, .tar.lz, .tar.lzma, .tar.lz4, .tar.zst, .tar.Z)
     input: PathBuf,
     /// Output PNA archive path (defaults to input stem with .pna extension)
     #[arg(short, long)]
@@ -145,6 +145,7 @@ fn tar2pna(args: Tar2pnaArgs) -> Result<(), Box<dyn std::error::Error>> {
                 ".tbz2",
                 ".tar.xz",
                 ".txz",
+                ".tar.lz",
                 ".tar.lzma",
                 ".tar.lz4",
                 ".tar.zst",
@@ -201,6 +202,14 @@ fn open_tar_reader(path: &Path) -> Result<TarReader, Box<dyn std::error::Error>>
     } else if name.ends_with(".tar.xz") || name.ends_with(".txz") {
         let file = File::open(path)?;
         Ok((Box::new(liblzma::read::XzDecoder::new(file)), None))
+    } else if name.ends_with(".tar.lz") {
+        let file = File::open(path)?;
+        let stream =
+            liblzma::stream::Stream::new_lzip_decoder(u64::MAX, liblzma::stream::CONCATENATED)?;
+        Ok((
+            Box::new(liblzma::read::XzDecoder::new_stream(file, stream)),
+            None,
+        ))
     } else if name.ends_with(".tar.lzma") {
         let file = File::open(path)?;
         let stream = liblzma::stream::Stream::new_lzma_decoder(u64::MAX)?;
