@@ -888,15 +888,15 @@ fn bsd_tar_list_entries_to(
         let name = row.entry_type.bsd_long_style_display();
         u_width = u_width.max(uname.len());
         let gname_len = gname.len();
-        let size_str = size.to_string();
-        gs_width = gs_width.max(gname_len + size_str.len() + 1);
+        let size_len = size.checked_ilog10().unwrap_or(0) as usize + 1;
+        gs_width = gs_width.max(gname_len + size_len + 1);
         let size_width = gs_width - gname_len;
 
         // permission nlink uname gname size mtime name link
         // ex: -rw-r--r--  0 1000   1000        0 Jan  1  1980 f
         write!(
             out,
-            "{perm} {nlink} {uname:<u_width$} {gname}{size_str:>size_width$} {mtime} {name}{}",
+            "{perm} {nlink} {uname:<u_width$} {gname}{size:>size_width$} {mtime} {name}{}",
             options.line_ending.as_str()
         )?;
     }
