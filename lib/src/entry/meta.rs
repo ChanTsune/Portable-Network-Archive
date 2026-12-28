@@ -558,7 +558,7 @@ impl OwnerUserSid {
     pub fn new(value: impl Into<Box<str>>) -> Result<Self, LengthExceeded> {
         BoundedString::new(value).map(Self)
     }
-    /// Returns the name as a string slice.
+    /// Returns the SID as a string slice.
     #[inline]
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -631,7 +631,7 @@ impl OwnerGroupSid {
     pub fn new(value: impl Into<Box<str>>) -> Result<Self, LengthExceeded> {
         BoundedString::new(value).map(Self)
     }
-    /// Returns the name as a string slice.
+    /// Returns the SID as a string slice.
     #[inline]
     #[must_use]
     pub fn as_str(&self) -> &str {

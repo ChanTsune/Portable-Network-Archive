@@ -13,7 +13,7 @@ use std::str::{self, Utf8Error};
 ///
 /// # Examples
 ///
-/// ```rust
+/// ```
 /// use libpna::EntryName;
 ///
 /// assert_eq!("uer/bin", EntryName::from("uer/bin"));
@@ -47,7 +47,7 @@ impl EntryName {
     ///
     /// # Examples
     ///
-    /// ```rust
+    /// ```
     /// use libpna::EntryName;
     ///
     /// assert_eq!("foo.txt", EntryName::from_lossy("foo.txt"));
@@ -69,7 +69,7 @@ impl EntryName {
     ///
     /// # Examples
     ///
-    /// ```rust
+    /// ```
     /// use libpna::EntryName;
     ///
     /// assert_eq!("foo.txt", EntryName::from_utf8_preserve_root("foo.txt"));
@@ -96,7 +96,7 @@ impl EntryName {
     ///
     /// # Examples
     ///
-    /// ```rust
+    /// ```
     /// use libpna::EntryName;
     ///
     /// assert_eq!("foo.txt", EntryName::from_path_preserve_root("foo.txt".as_ref()).unwrap());
@@ -116,7 +116,7 @@ impl EntryName {
     ///
     /// # Examples
     ///
-    /// ```rust
+    /// ```
     /// use libpna::EntryName;
     ///
     /// assert_eq!("foo.txt", EntryName::from_path_lossy_preserve_root("foo.txt".as_ref()));
@@ -135,7 +135,7 @@ impl EntryName {
     ///
     /// # Examples
     ///
-    /// ```rust
+    /// ```
     /// use libpna::EntryName;
     ///
     /// let name = EntryName::from_utf8_preserve_root("/var/../tmp/./log");

@@ -127,6 +127,15 @@ impl EntryReference {
     ///
     /// Unlike [`EntryName::sanitize`](crate::EntryName::sanitize), this preserves
     /// prefixes, `.` and `..` components.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use libpna::EntryReference;
+    ///
+    /// let reference = EntryReference::from_utf8_preserve_root("/../tmp/./log");
+    /// assert_eq!("../tmp/log", reference.sanitize());
+    /// ```
     #[inline]
     pub fn sanitize(&self) -> Self {
         Self::sanitize_str(&self.0)
