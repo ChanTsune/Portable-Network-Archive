@@ -73,29 +73,26 @@ where
     /// When the underlying iterator is exhausted and no buffered items remain,
     /// iteration ends.
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if let Some(item) = self.buffer.remove(&self.next) {
-                self.next += 1;
-                return Some(item);
-            }
-
-            if self.exhausted {
-                let min_idx = *self.buffer.keys().min()?;
-                self.next = min_idx;
-                continue;
-            }
-
-            match self.iter.next() {
-                Some((idx, item)) => {
-                    if idx == self.next {
-                        self.next += 1;
-                        return Some(item);
-                    }
-                    self.buffer.insert(idx, item);
-                }
-                None => self.exhausted = true,
-            }
+        if !self.buffer.is_empty()
+            && let Some(item) = self.buffer.remove(&self.next)
+        {
+            self.next += 1;
+            return Some(item);
         }
+        if !self.exhausted {
+            for (idx, item) in &mut self.iter {
+                if idx == self.next {
+                    self.next += 1;
+                    return Some(item);
+                }
+                self.buffer.insert(idx, item);
+            }
+            self.exhausted = true;
+        }
+        self.next = *self.buffer.keys().min()?;
+        let item = self.buffer.remove(&self.next);
+        self.next += 1;
+        item
     }
 }
 
@@ -115,6 +112,46 @@ mod tests {
         let items = vec![(4, 'e'), (0, 'a'), (2, 'c')];
         let out: Vec<_> = ReorderByIndex::new(items.into_iter()).collect();
         assert_eq!(out, vec!['a', 'c', 'e']);
+    }
+
+    #[test]
+    fn replaces_duplicate_buffered_indices() {
+        let items = [(2, 'x'), (2, 'c'), (0, 'a'), (1, 'b')];
+        let out: Vec<_> = ReorderByIndex::new(items.into_iter()).collect();
+        assert_eq!(out, vec!['a', 'b', 'c']);
+    }
+
+    #[test]
+    fn reorders_without_calling_by_ref() {
+        struct NextOnly<I>(I);
+
+        impl<I: Iterator> Iterator for NextOnly<I> {
+            type Item = I::Item;
+
+            fn next(&mut self) -> Option<Self::Item> {
+                self.0.next()
+            }
+
+            fn by_ref(&mut self) -> &mut Self {
+                panic!("unexpected by_ref call")
+            }
+        }
+
+        let items = NextOnly([(2, 'c'), (0, 'a'), (1, 'b')].into_iter());
+        let out: Vec<_> = ReorderByIndex::new(items).collect();
+        assert_eq!(out, vec!['a', 'b', 'c']);
+    }
+
+    #[test]
+    fn does_not_resume_input_after_exhaustion() {
+        let mut items = [Some((2, 'c')), None, Some((0, 'a'))].into_iter();
+        {
+            let mut reordered = ReorderByIndex::new(std::iter::from_fn(|| items.next().flatten()));
+            assert_eq!(reordered.next(), Some('c'));
+            assert_eq!(reordered.next(), None);
+            assert_eq!(reordered.next(), None);
+        }
+        assert_eq!(items.next(), Some(Some((0, 'a'))));
     }
 
     #[test]
