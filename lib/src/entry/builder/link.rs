@@ -1,7 +1,7 @@
 //! Builders for symbolic link and hard link entries.
 use crate::entry::builder::{EntryBuilderCore, data_writer};
 use crate::{
-    CipherMode, Encryption, Metadata, NormalEntry, WriteOptions,
+    CipherMode, DataKind, Encryption, Metadata, NormalEntry, WriteOptions,
     chunk::RawChunk,
     cipher::CipherWriter,
     compress::CompressionWriter,
@@ -17,10 +17,24 @@ struct LinkEntryBuilder {
 
 impl LinkEntryBuilder {
     fn new(
-        header: EntryHeader,
+        kind: DataKind,
+        name: EntryName,
         source: EntryReference,
         option: impl WriteOption,
     ) -> io::Result<Self> {
+        let encryption = option.encryption();
+        let cipher_mode = if encryption == Encryption::NO {
+            CipherMode::CBC
+        } else {
+            option.cipher_mode()
+        };
+        let header = EntryHeader::new_with_options(
+            kind,
+            option.compression(),
+            encryption,
+            cipher_mode,
+            name,
+        );
         let (mut writer, prefix, phsf) = data_writer(option, &header.to_bytes())?;
         writer.write_all(source.as_bytes())?;
         let mut core = EntryBuilderCore::new(header);
@@ -69,20 +83,12 @@ impl SymlinkEntryBuilder {
         source: EntryReference,
         option: impl WriteOption,
     ) -> io::Result<Self> {
-        let encryption = option.encryption();
-        let cipher_mode = if encryption == Encryption::NO {
-            CipherMode::CBC
-        } else {
-            option.cipher_mode()
-        };
-        let header = EntryHeader::new_with_options(
-            crate::DataKind::SYMBOLIC_LINK,
-            option.compression(),
-            encryption,
-            cipher_mode,
+        Ok(Self(LinkEntryBuilder::new(
+            DataKind::SYMBOLIC_LINK,
             name,
-        );
-        Ok(Self(LinkEntryBuilder::new(header, source, option)?))
+            source,
+            option,
+        )?))
     }
 
     /// Sets the metadata of the entry, replacing any previously set
@@ -152,20 +158,12 @@ impl HardLinkEntryBuilder {
         source: EntryReference,
         option: impl WriteOption,
     ) -> io::Result<Self> {
-        let encryption = option.encryption();
-        let cipher_mode = if encryption == Encryption::NO {
-            CipherMode::CBC
-        } else {
-            option.cipher_mode()
-        };
-        let header = EntryHeader::new_with_options(
-            crate::DataKind::HARD_LINK,
-            option.compression(),
-            encryption,
-            cipher_mode,
+        Ok(Self(LinkEntryBuilder::new(
+            DataKind::HARD_LINK,
             name,
-        );
-        Ok(Self(LinkEntryBuilder::new(header, source, option)?))
+            source,
+            option,
+        )?))
     }
 
     /// Sets the metadata of the entry, replacing any previously set

@@ -330,7 +330,15 @@ mod tests {
             .unwrap()
             .build()
             .unwrap();
-        let link = SymlinkEntryBuilder::new_with_options(
+        let symlink = SymlinkEntryBuilder::new_with_options(
+            "l".into(),
+            EntryReference::from("target"),
+            WriteOptions::store(),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        let hardlink = HardLinkEntryBuilder::new_with_options(
             "l".into(),
             EntryReference::from("target"),
             WriteOptions::store(),
@@ -341,7 +349,16 @@ mod tests {
 
         // `FHED` data: major, minor, kind, compression, encryption, cipher_mode.
         assert_eq!(&file.header().to_bytes()[4..6], &[0, 1], "unencrypted, CTR");
-        assert_eq!(&link.header().to_bytes()[4..6], &[0, 0], "unencrypted, CBC");
+        assert_eq!(
+            &symlink.header().to_bytes()[4..6],
+            &[0, 0],
+            "unencrypted symlink, CBC"
+        );
+        assert_eq!(
+            &hardlink.header().to_bytes()[4..6],
+            &[0, 0],
+            "unencrypted hard link, CBC"
+        );
     }
 
     #[test]
