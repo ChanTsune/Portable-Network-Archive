@@ -32,9 +32,9 @@ impl EntryName {
     }
 
     #[inline]
-    fn new_from_path(name: &Path) -> Result<Self, EntryNameError> {
-        let name = str::from_utf8(name.as_os_str().as_encoded_bytes())?;
-        Ok(Self::new_from_utf8(name))
+    fn new_from_path(path: &Path) -> Result<Self, EntryNameError> {
+        let path = str::from_utf8(path.as_os_str().as_encoded_bytes())?;
+        Ok(Self::new_from_utf8(path))
     }
 
     /// Creates a sanitized entry name from a path with lossy UTF-8 conversion.
@@ -56,13 +56,13 @@ impl EntryName {
     /// assert_eq!("foo.txt", EntryName::from_lossy("../foo.txt"));
     /// ```
     #[inline]
-    pub fn from_lossy<T: Into<PathBuf>>(p: T) -> Self {
-        Self::from_path_lossy(&p.into())
+    pub fn from_lossy<T: Into<PathBuf>>(path: T) -> Self {
+        Self::from_path_lossy(&path.into())
     }
 
     #[inline]
-    fn from_path_lossy(p: &Path) -> Self {
-        Self::sanitize_str(&p.to_string_lossy())
+    fn from_path_lossy(path: &Path) -> Self {
+        Self::new_from_utf8(&path.to_string_lossy())
     }
 
     /// Creates an [`EntryName`] from `path` without changing its contents.
@@ -104,8 +104,8 @@ impl EntryName {
     /// assert_eq!("bar/../foo.txt", EntryName::from_path_preserve_root("bar/../foo.txt".as_ref()).unwrap());
     /// ```
     #[inline]
-    pub fn from_path_preserve_root(name: &Path) -> Result<Self, EntryNameError> {
-        let path = str::from_utf8(name.as_os_str().as_encoded_bytes())?;
+    pub fn from_path_preserve_root(path: &Path) -> Result<Self, EntryNameError> {
+        let path = str::from_utf8(path.as_os_str().as_encoded_bytes())?;
         Ok(Self::from_utf8_preserve_root(path))
     }
 
@@ -124,8 +124,8 @@ impl EntryName {
     /// assert_eq!("bar/../foo.txt", EntryName::from_path_lossy_preserve_root("bar/../foo.txt".as_ref()));
     /// ```
     #[inline]
-    pub fn from_path_lossy_preserve_root(name: &Path) -> Self {
-        Self::new_preserve_root(name.to_string_lossy().into())
+    pub fn from_path_lossy_preserve_root(path: &Path) -> Self {
+        Self::new_preserve_root(path.to_string_lossy().into())
     }
 
     /// Returns a normalized entry name containing only normal path components.
@@ -488,14 +488,14 @@ impl PartialEq<EntryName> for &str {
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub struct EntryNameError(Utf8Error);
 
-impl Error for EntryNameError {}
-
 impl Display for EntryNameError {
     #[inline]
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         Display::fmt(&self.0, f)
     }
 }
+
+impl Error for EntryNameError {}
 
 impl From<Utf8Error> for EntryNameError {
     #[inline]

@@ -56,8 +56,8 @@ impl EntryReference {
     /// assert_eq!("../foo.txt", EntryReference::from_lossy("../foo.txt"));
     /// ```
     #[inline]
-    pub fn from_lossy<T: Into<PathBuf>>(p: T) -> Self {
-        Self::from_path_lossy(&p.into())
+    pub fn from_lossy<T: Into<PathBuf>>(path: T) -> Self {
+        Self::from_path_lossy(&path.into())
     }
 
     #[inline]
