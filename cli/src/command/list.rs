@@ -312,6 +312,17 @@ impl EntryType {
     }
 
     #[inline]
+    fn into_name(self) -> String {
+        match self {
+            EntryType::File(name)
+            | EntryType::Directory(name)
+            | EntryType::SymbolicLink(name, _)
+            | EntryType::HardLink(name, _)
+            | EntryType::Unknown(name, _) => name,
+        }
+    }
+
+    #[inline]
     fn bsd_long_style_display(&self) -> EntryTypeBsdLongStyleDisplay<'_> {
         EntryTypeBsdLongStyleDisplay(self)
     }
@@ -1491,7 +1502,7 @@ fn delimited_entries_to(
 
     let tz = TimeZone::system();
     let rows = entries
-        .par_iter()
+        .into_par_iter()
         .map(|row| {
             let permission_mode = row.permission_mode();
             let (owner, group) = if !has_owner_group_identity(&row.ownership) {
@@ -1513,23 +1524,21 @@ fn delimited_entries_to(
             }
             .map_or_else(String::new, |d| datetime(TimeFormat::Long, &tz, d));
 
+            let permission = PermissionDisplay::new(
+                &row.entry_type,
+                permission_mode,
+                !row.xattrs.is_empty(),
+                !row.acl.is_empty(),
+            );
             [
-                Some(row.entry_type.name().to_string()),
-                Some(
-                    PermissionDisplay::new(
-                        &row.entry_type,
-                        permission_mode,
-                        !row.xattrs.is_empty(),
-                        !row.acl.is_empty(),
-                    )
-                    .to_string(),
-                ),
+                Some(row.entry_type.into_name()),
+                Some(permission.to_string()),
                 Some(owner),
                 Some(group),
                 Some(row.raw_size.unwrap_or(0).to_string()),
                 Some(row.compressed_size.to_string()),
-                Some(row.encryption.clone()),
-                Some(row.compression.clone()),
+                Some(row.encryption),
+                Some(row.compression),
                 options.show_fflags.then(|| row.fflags.join(",")),
                 Some(time),
             ]
