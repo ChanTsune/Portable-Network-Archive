@@ -65,7 +65,7 @@ jobs:
           # List current main and same-repository open PR commits; a matching head
           # proves membership without enumerating the other PRs' commits.
           scope() {
-            local source=${1:-} main pulls heads pr head commits
+            local source=${1:-} main pulls heads pr base head commits
             main=$(gh api "repos/$GH_REPO/git/ref/heads/$DEFAULT_BRANCH" | jq -r '.object.sha') || return
             printf '%s\t0\t%s\n' "$main" "$main"
             if [[ "$source" == "$main" && "${2:-}" != pull_request ]]; then
@@ -78,14 +78,16 @@ jobs:
               printf '%s\n' "$heads"
               return
             fi
-            while IFS=$'\t' read -r pr head; do
+            # The PR commits endpoint stops at 250 commits even with pagination.
+            while IFS=$'\t' read -r pr base head; do
               [[ -n "$pr" ]] || continue
-              commits=$(gh api "repos/$GH_REPO/pulls/$pr/commits?per_page=100" --paginate --slurp |
+              commits=$(gh api "repos/$GH_REPO/compare/$base...$head?per_page=100" --paginate --slurp |
                 jq -r --argjson pr "$pr" --arg head "$head" --arg source "$source" '
-                  [.[][]] | if length >= 250 or last.sha != $head then error("Incomplete PR commits") else . end |
+                  .[0].total_commits as $total | [.[].commits[]] |
+                  if length != $total or (length > 0 and last.sha != $head) then error("Incomplete PR commits") else . end |
                   .[] | select($source == "" or .sha == $source) | [.sha, $pr, $head] | @tsv') || return
               if [[ -n "$commits" ]]; then printf '%s\n' "$commits"; fi
-            done <<< "$(jq -r '.[] | [.number, .head.sha] | @tsv' <<< "$pulls")"
+            done <<< "$(jq -r '.[] | [.number, .base.sha, .head.sha] | @tsv' <<< "$pulls")"
           }
 
           runnerless='has("runner_id") and (.runner_id == null or .runner_id == 0) and
@@ -96,7 +98,7 @@ jobs:
 
           retry_run() {
             local run=$1 id attempt sha path event branch jobs candidates job origin previous original target annotations workflow
-            local members main member_pr event_pr encoded_branch encoded_tag refs artifacts
+            local members main member_pr event_pr encoded_branch encoded_tag tag_sha refs artifacts
             # Attempt 1 is the original; GitHub allows 50 reruns shared by all jobs in the run.
             if ! jq -e --argjson repo "$REPO_ID" --arg cutoff "$cutoff" '
               .head_repository.id == $repo and
@@ -150,7 +152,8 @@ jobs:
               if [[ "$path" == .github/workflows/release.yml && "$event" == push ]]; then
                 [[ -n "$branch" ]] || return 0
                 encoded_tag=$(jq -nr --arg ref "refs/tags/$branch" '$ref | @uri')
-                [[ "$(gh api "repos/$GH_REPO/commits/$encoded_tag" --jq '.sha')" == "$sha" ]] || return 0
+                tag_sha=$(gh api "repos/$GH_REPO/commits/$encoded_tag" --jq '.sha')
+                [[ "$tag_sha" == "$sha" ]] || return 0
               else
                 members=$(scope "$sha" "$event" | sort)
                 main=$(awk -F '\t' '$2 == 0 {print $1}' <<< "$members")
@@ -196,7 +199,8 @@ jobs:
                 # A concurrent rerun or a changed source must not reuse this selection.
                 local current_scope current_run
                 if [[ "$path" == .github/workflows/release.yml && "$event" == push ]]; then
-                  [[ "$(gh api "repos/$GH_REPO/commits/$encoded_tag" --jq '.sha')" == "$sha" ]] || return 0
+                  tag_sha=$(gh api "repos/$GH_REPO/commits/$encoded_tag" --jq '.sha')
+                  [[ "$tag_sha" == "$sha" ]] || return 0
                 else
                   current_scope=$(scope "$sha" "$event" | sort)
                   [[ "$current_scope" == "$members" ]] || return 0
