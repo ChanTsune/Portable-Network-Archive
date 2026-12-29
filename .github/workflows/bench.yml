@@ -95,13 +95,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: $/.github/actions/setup-rust
-      - name: Reuse Tier 1 release dependencies
-        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - id: install_rust
+        uses: $/.github/actions/setup-rust
+      # Match the stable ubuntu-latest cache in test.yml.
+      - name: Restore Tier 1 release build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          shared-key: tier1-stable
-          cache-bin: false
-          save-if: false
+          path: |
+            target/*
+            !target/tmp
+          key: "ubuntu-latest-${{ steps.install_rust.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}"
+          restore-keys: "ubuntu-latest-${{ steps.install_rust.outputs.version }}"
       - name: Install dependencies
         run: |
           sudo apt update
