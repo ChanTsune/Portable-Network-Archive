@@ -10,6 +10,7 @@ on:
       - doc-check
       - format
       - Fuzzing with cargo fuzz
+      - Release
       - rust-clippy analyze
       - semver-checks
       - test
@@ -101,7 +102,7 @@ jobs:
               .repository.id == $repo and .head_repository.id == $repo and
               .status == "completed" and .run_attempt >= 1 and .run_attempt <= 50 and .created_at > $cutoff and
               (.event == "push" or .event == "pull_request" or .event == "schedule" or .event == "workflow_dispatch") and
-              (.path | test("^\\.github/workflows/(actions-lint|bench|bsdtar-compat|codeql|doc-check|format|fuzz|rust-clippy|semver-checks|test|tier3|vm|webassembly)\\.yml$"))
+              (.path | test("^\\.github/workflows/(actions-lint|bench|bsdtar-compat|codeql|doc-check|format|fuzz|release|rust-clippy|semver-checks|test|tier3|vm|webassembly)\\.yml$"))
               ' <<< "$run" >/dev/null; then
               return 0
             fi
@@ -147,28 +148,34 @@ jobs:
                 continue
               fi
 
-              members=$(scope "$sha" "$event" | sort)
-              main=$(awk -F '\t' '$2 == 0 {print $1}' <<< "$members")
-              pr=$(awk -F '\t' -v sha="$sha" '$1 == sha && $2 != 0 {print $2; exit}' <<< "$members")
-              [[ "$sha" == "$main" || -n "$pr" ]] || return 0
-              case "$event" in
-                pull_request) [[ -n "$pr" ]] || return 0 ;;
-                schedule|workflow_dispatch) [[ "$sha" == "$main" && "$branch" == "$DEFAULT_BRANCH" ]] || return 0 ;;
-                push)
-                  [[ -n "$branch" ]] || return 0
-                  ref=$(jq -nr --arg ref "$branch" '$ref | @uri')
-                  refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$ref")
-                  if jq -e --arg ref "refs/tags/$branch" 'any(.[]; .ref == $ref)' <<< "$refs" >/dev/null; then
-                    return 0
-                  fi
-                  refs=$(gh api "repos/$GH_REPO/git/matching-refs/heads/$ref")
-                  if ! jq -e --arg ref "refs/heads/$branch" 'any(.[]; .ref == $ref)' <<< "$refs" >/dev/null &&
-                     ! jq -e --arg branch "$branch" --arg sha "$sha" --argjson repo "$REPO_ID" '
-                       any(.pull_requests[]; .head.ref == $branch and .head.sha == $sha and .head.repo.id == $repo)' <<< "$run" >/dev/null; then
-                    return 0
-                  fi
-                  ;;
-              esac
+              if [[ "$path" == .github/workflows/release.yml && "$event" == push ]]; then
+                [[ -n "$branch" ]] || return 0
+                ref=$(jq -nr --arg ref "refs/tags/$branch" '$ref | @uri')
+                [[ "$(gh api "repos/$GH_REPO/commits/$ref" --jq '.sha')" == "$sha" ]] || return 0
+              else
+                members=$(scope "$sha" "$event" | sort)
+                main=$(awk -F '\t' '$2 == 0 {print $1}' <<< "$members")
+                pr=$(awk -F '\t' -v sha="$sha" '$1 == sha && $2 != 0 {print $2; exit}' <<< "$members")
+                [[ "$sha" == "$main" || -n "$pr" ]] || return 0
+                case "$event" in
+                  pull_request) [[ -n "$pr" ]] || return 0 ;;
+                  schedule|workflow_dispatch) [[ "$sha" == "$main" && "$branch" == "$DEFAULT_BRANCH" ]] || return 0 ;;
+                  push)
+                    [[ -n "$branch" ]] || return 0
+                    ref=$(jq -nr --arg ref "$branch" '$ref | @uri')
+                    refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$ref")
+                    if jq -e --arg ref "refs/tags/$branch" 'any(.[]; .ref == $ref)' <<< "$refs" >/dev/null; then
+                      return 0
+                    fi
+                    refs=$(gh api "repos/$GH_REPO/git/matching-refs/heads/$ref")
+                    if ! jq -e --arg ref "refs/heads/$branch" 'any(.[]; .ref == $ref)' <<< "$refs" >/dev/null &&
+                       ! jq -e --arg branch "$branch" --arg sha "$sha" --argjson repo "$REPO_ID" '
+                         any(.pull_requests[]; .head.ref == $branch and .head.sha == $sha and .head.repo.id == $repo)' <<< "$run" >/dev/null; then
+                      return 0
+                    fi
+                    ;;
+                esac
+              fi
 
               case "$path" in
                 .github/workflows/semver-checks.yml)
@@ -202,8 +209,12 @@ jobs:
               if [[ "$APPLY" == true ]]; then
                 # A concurrent rerun or a changed source must not reuse this selection.
                 local current_scope current_run
-                current_scope=$(scope "$sha" "$event" | sort)
-                [[ "$current_scope" == "$members" ]] || return 0
+                if [[ "$path" == .github/workflows/release.yml && "$event" == push ]]; then
+                  [[ "$(gh api "repos/$GH_REPO/commits/$ref" --jq '.sha')" == "$sha" ]] || return 0
+                else
+                  current_scope=$(scope "$sha" "$event" | sort)
+                  [[ "$current_scope" == "$members" ]] || return 0
+                fi
                 current_run=$(gh api "repos/$GH_REPO/actions/runs/$id")
                 if ! jq -e --argjson run "$run" '
                   .id == $run.id and .status == "completed" and .run_attempt == $run.run_attempt and
@@ -229,10 +240,17 @@ jobs:
             while IFS= read -r sha; do
               [[ -n "$sha" ]] || continue
               runs=$(gh api "repos/$GH_REPO/actions/runs?head_sha=$sha&status=completed&created=%3E%3D$cutoff&per_page=100" --paginate --slurp |
-                jq -c '[.[].workflow_runs[]] | if length >= 1000 then error("Incomplete workflow runs") else .[] end')
+                jq -c '[.[].workflow_runs[]] | if length >= 1000 then error("Incomplete workflow runs") else .[] end | select(.path != ".github/workflows/release.yml" or .event != "push")')
               while IFS= read -r run; do
                 [[ -n "$run" ]] || continue
                 retry_run "$run"
               done <<< "$runs"
             done <<< "$shas"
+            # A release tag can remain current after main has advanced.
+            runs=$(gh api "repos/$GH_REPO/actions/workflows/release.yml/runs?event=push&status=completed&created=%3E%3D$cutoff&per_page=100" --paginate --slurp |
+              jq -c '[.[].workflow_runs[]] | if length >= 1000 then error("Incomplete workflow runs") else .[] end')
+            while IFS= read -r run; do
+              [[ -n "$run" ]] || continue
+              retry_run "$run"
+            done <<< "$runs"
           fi
