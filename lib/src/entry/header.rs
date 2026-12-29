@@ -52,16 +52,6 @@ impl EntryHeader {
     }
 
     #[inline]
-    pub(crate) const fn for_file(
-        compression: Compression,
-        encryption: Encryption,
-        cipher_mode: CipherMode,
-        path: EntryName,
-    ) -> Self {
-        Self::new_with_options(DataKind::FILE, compression, encryption, cipher_mode, path)
-    }
-
-    #[inline]
     pub(crate) const fn for_dir(path: EntryName) -> Self {
         Self::new(DataKind::DIRECTORY, path)
     }
@@ -294,7 +284,8 @@ mod tests {
 
     #[test]
     fn entry_header_to_bytes_follows_fhed_layout() {
-        let header = EntryHeader::for_file(
+        let header = EntryHeader::new_with_options(
+            DataKind::FILE,
             Compression::XZ,
             Encryption::AES,
             CipherMode::GCM,
@@ -315,7 +306,13 @@ mod tests {
         );
         assert_eq!(
             EntryHeader::try_from_bytes(&[0; 6]).unwrap(),
-            EntryHeader::for_file(Compression::NO, Encryption::NO, CipherMode::CBC, "".into())
+            EntryHeader::new_with_options(
+                DataKind::FILE,
+                Compression::NO,
+                Encryption::NO,
+                CipherMode::CBC,
+                "".into(),
+            )
         );
     }
 
