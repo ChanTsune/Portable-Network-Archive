@@ -107,9 +107,10 @@ fn ask_password(args: PasswordArgs) -> io::Result<Option<Vec<u8>>> {
 }
 
 pub(crate) fn read_options(password: Option<&[u8]>, limits: KdfCostLimits) -> ReadOptions {
-    let mut builder = ReadOptions::with_password(password).into_builder();
-    builder.kdf_cost_limits(limits);
-    builder.build()
+    ReadOptions::builder()
+        .password(password)
+        .kdf_cost_limits(limits)
+        .build()
 }
 
 pub(crate) trait Command {
