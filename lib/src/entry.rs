@@ -1497,8 +1497,14 @@ mod tests {
         fn metadata_from_chunks(chunks: Vec<RawChunk<Vec<u8>>>) -> Metadata {
             let mut all = vec![RawChunk::from_data(
                 ChunkType::FHED,
-                EntryHeader::for_file(Compression::NO, Encryption::NO, CipherMode::CTR, "f".into())
-                    .to_bytes(),
+                EntryHeader::new_with_options(
+                    DataKind::FILE,
+                    Compression::NO,
+                    Encryption::NO,
+                    CipherMode::CTR,
+                    "f".into(),
+                )
+                .to_bytes(),
             )];
             all.extend(chunks);
             all.push(RawChunk::from_data(ChunkType::FEND, vec![]));
@@ -1694,7 +1700,8 @@ mod tests {
 
     #[test]
     fn normal_entry_with_name_supports_borrowed_data() {
-        let header = EntryHeader::for_file(
+        let header = EntryHeader::new_with_options(
+            DataKind::FILE,
             Compression::NO,
             Encryption::NO,
             CipherMode::CTR,
