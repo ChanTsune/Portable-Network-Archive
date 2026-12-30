@@ -180,9 +180,10 @@ impl Command for SortCommand {
 #[hooq::hooq(anyhow)]
 fn sort_archive(args: SortCommand, umask: Umask) -> anyhow::Result<()> {
     let limits = kdf_cost_limits(args.limit_kdf);
-    let password = ask_password(args.password)?;
     let archives = collect_split_archives(&args.archive.file)?;
     let mut source = SplitArchiveReader::new(archives)?;
+    let destination = resolve_rewrite_output(&args.archive.file, args.output, args.overwrite)?;
+    let password = ask_password(args.password)?;
     let sorted = collect_sorted_entries(
         &mut source,
         &args.by,
@@ -191,7 +192,6 @@ fn sort_archive(args: SortCommand, umask: Umask) -> anyhow::Result<()> {
         args.transform_strategy.strategy(),
     )?;
 
-    let destination = resolve_rewrite_output(&args.archive.file, args.output, args.overwrite)?;
     let mut staged = StagedArchive::new(destination.path, umask, destination.overwrite)?;
     let mut archive = Archive::write_header(staged.as_file_mut())?;
     for entry in sorted {

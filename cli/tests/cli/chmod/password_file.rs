@@ -60,3 +60,30 @@ fn chmod_with_password_file() {
     .unwrap();
     assert!(found, "target entry not found in archive");
 }
+
+/// Precondition: No target files are given, and the password file does not exist.
+/// Action: Run `pna experimental chmod` without target files.
+/// Expectation: The command succeeds as a no-op without reading the password file,
+/// and no archive is created.
+#[test]
+fn chmod_no_files_does_not_read_password_file() {
+    setup();
+
+    cli::Cli::try_parse_from([
+        "pna",
+        "--quiet",
+        "experimental",
+        "chmod",
+        "-f",
+        "chmod_no_files.pna",
+        "--password-file",
+        "chmod_missing_password_file.txt",
+        "--",
+        "-x",
+    ])
+    .unwrap()
+    .execute()
+    .unwrap();
+
+    assert!(!std::path::Path::new("chmod_no_files.pna").exists());
+}

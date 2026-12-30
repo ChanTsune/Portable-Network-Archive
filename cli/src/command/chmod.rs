@@ -72,12 +72,12 @@ impl Command for ChmodCommand {
 #[hooq::hooq(anyhow)]
 fn archive_chmod(args: ChmodCommand, umask: Umask) -> anyhow::Result<()> {
     let limits = kdf_cost_limits(args.limit_kdf);
-    let password = ask_password(args.password)?;
     if args.files.is_empty() {
         return Ok(());
     }
     let globs = GlobPatterns::new(args.files.iter().map(|p| p.as_str()))?;
     let destination = resolve_rewrite_output(&args.archive.file, args.output, args.overwrite)?;
+    let password = ask_password(args.password)?;
     execute_archive_transform(
         &args.archive.file,
         destination,

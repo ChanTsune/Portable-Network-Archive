@@ -357,7 +357,6 @@ impl FromStr for AclEntries {
 #[hooq::hooq(anyhow)]
 fn archive_get_acl(args: GetAclCommand) -> anyhow::Result<()> {
     let limits = kdf_cost_limits(args.limit_kdf);
-    let password = ask_password(args.password)?;
     if args.files.files.is_empty() {
         return Ok(());
     }
@@ -367,6 +366,7 @@ fn archive_get_acl(args: GetAclCommand) -> anyhow::Result<()> {
     let numeric_owner = args.numeric;
 
     let mut source = SplitArchiveReader::new(collect_split_archives(args.archive.file)?)?;
+    let password = ask_password(args.password)?;
     let read_options = crate::command::read_options(password.as_deref(), limits);
 
     source.for_each_entry(
@@ -411,14 +411,15 @@ fn warn_comma_separator() {
 #[hooq::hooq(anyhow)]
 fn archive_set_acl(args: SetAclCommand, umask: Umask) -> anyhow::Result<()> {
     let limits = kdf_cost_limits(args.limit_kdf);
+    if !args.restore_from_stdin && args.restore.is_none() && args.files.files.is_empty() {
+        return Ok(());
+    }
     let password = ask_password(args.password)?;
     let files = args.files.files;
     let set_strategy = if args.restore_from_stdin {
         SetAclsStrategy::Restore(parse_acl_dump(io::stdin().lock())?)
     } else if let Some(path) = args.restore.as_deref() {
         SetAclsStrategy::Restore(parse_acl_dump(io::BufReader::new(fs::File::open(path)?))?)
-    } else if files.is_empty() {
-        return Ok(());
     } else {
         let globs = GlobPatterns::new(files.iter().map(|it| it.as_str()))?;
         if [&args.set, &args.modify, &args.remove]

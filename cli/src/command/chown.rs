@@ -79,7 +79,6 @@ impl Command for ChownCommand {
 #[hooq::hooq(anyhow)]
 fn archive_chown(args: ChownCommand, umask: Umask) -> anyhow::Result<()> {
     let limits = kdf_cost_limits(args.limit_kdf);
-    let password = ask_password(args.password)?;
     if args.files.is_empty() {
         return Ok(());
     }
@@ -89,6 +88,7 @@ fn archive_chown(args: ChownCommand, umask: Umask) -> anyhow::Result<()> {
         .owner
         .lookup_platform_owner(args.numeric_owner, args.owner_lookup)?;
     let destination = resolve_rewrite_output(&args.archive.file, args.output, args.overwrite)?;
+    let password = ask_password(args.password)?;
     execute_archive_transform(
         &args.archive.file,
         destination,

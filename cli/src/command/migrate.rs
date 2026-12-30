@@ -61,9 +61,9 @@ impl Command for MigrateCommand {
 #[hooq::hooq(anyhow)]
 fn migrate_metadata(args: MigrateCommand, umask: Umask) -> anyhow::Result<()> {
     let limits = kdf_cost_limits(args.limit_kdf);
-    let password = ask_password(args.password)?;
     let destination =
         resolve_rewrite_output(&args.archive.file, Some(args.output), args.overwrite)?;
+    let password = ask_password(args.password)?;
     execute_archive_transform(
         &args.archive.file,
         destination,

@@ -422,7 +422,6 @@ impl Command for CreateCommand {
 
 #[hooq::hooq(anyhow)]
 fn create_archive(args: CreateCommand) -> anyhow::Result<()> {
-    let password = ask_password(args.password)?;
     let start = Instant::now();
     let archive = &args.archive.file;
     let max_file_size = args
@@ -442,6 +441,7 @@ fn create_archive(args: CreateCommand) -> anyhow::Result<()> {
     if !args.overwrite && archive.exists() {
         anyhow::bail!("{} already exists", archive.display());
     }
+    let password = ask_password(args.password)?;
     log::info!("Create an archive: {}", archive.display());
     let mut files = args.files.files;
     if args.files_from_stdin {

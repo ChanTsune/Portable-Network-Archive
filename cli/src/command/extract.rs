@@ -418,7 +418,6 @@ impl Command for ExtractCommand {
 }
 #[hooq::hooq(anyhow)]
 fn extract_archive(args: ExtractCommand) -> anyhow::Result<()> {
-    let password = ask_password(args.password).with_context(|| "reading password")?;
     let limits = kdf_cost_limits(args.limit_kdf);
     let start = Instant::now();
     let archive = args.archive.file;
@@ -464,6 +463,7 @@ fn extract_archive(args: ExtractCommand) -> anyhow::Result<()> {
         missing_mtime: args.missing_time.unwrap_or_default(),
     }
     .resolve()?;
+    let password = ask_password(args.password).with_context(|| "reading password")?;
     let overwrite_strategy = if args.overwrite {
         OverwriteStrategy::Always
     } else if args.keep_newer_files {

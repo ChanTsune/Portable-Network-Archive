@@ -64,10 +64,10 @@ impl VerifyReport {
 fn verify_archive(args: VerifyCommand) -> anyhow::Result<()> {
     let fast = args.fast;
     let limits = kdf_cost_limits(args.limit_kdf);
+    let archives = collect_split_archives(&args.archive.file)?;
     let password = ask_password(args.password)?;
     let password = password.as_deref();
     let read_options = crate::command::read_options(password, limits);
-    let archives = collect_split_archives(&args.archive.file)?;
     let mut report = VerifyReport::default();
     let mut solid_blocks = 0usize;
     let mut resyncing = false;

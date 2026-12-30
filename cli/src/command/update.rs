@@ -450,11 +450,11 @@ fn update_archive(args: UpdateCommand, umask: Umask) -> anyhow::Result<()> {
     let transform_strategy = args.transform_strategy.strategy();
     let sync = args.sync;
     let limits = kdf_cost_limits(args.limit_kdf);
-    let password = ask_password(args.password)?;
     let archive_path = &args.archive.file;
     if !archive_path.exists() {
         anyhow::bail!("{} is not exists", archive_path.display());
     }
+    let password = ask_password(args.password)?;
     let password = password.as_deref();
     let option = entry_option(args.compression, args.cipher, args.hash, password);
     let (mode_strategy, owner_strategy) = PermissionStrategyResolver {

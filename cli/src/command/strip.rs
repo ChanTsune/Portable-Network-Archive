@@ -97,7 +97,6 @@ impl Command for StripCommand {
 #[hooq::hooq(anyhow)]
 fn strip_metadata(args: StripCommand, umask: Umask) -> anyhow::Result<()> {
     let limits = kdf_cost_limits(args.limit_kdf);
-    let password = ask_password(args.password)?;
     let archive = args.archive.file;
     let destination = resolve_rewrite_output(&archive, args.output, args.overwrite)?;
     let globs = if args.files.files.is_empty() {
@@ -107,6 +106,7 @@ fn strip_metadata(args: StripCommand, umask: Umask) -> anyhow::Result<()> {
             args.files.files.iter().map(String::as_str),
         )?)
     };
+    let password = ask_password(args.password)?;
     execute_archive_transform(
         &archive,
         destination,

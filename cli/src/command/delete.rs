@@ -126,6 +126,7 @@ impl Command for DeleteCommand {
 #[hooq::hooq(anyhow)]
 fn delete_file_from_archive(args: DeleteCommand, umask: Umask) -> anyhow::Result<()> {
     let limits = kdf_cost_limits(args.limit_kdf);
+    let destination = resolve_rewrite_output(&args.archive.file, args.output, args.overwrite)?;
     let password = ask_password(args.password)?;
     let mut files = args.files.files;
     if args.files_from_stdin {
@@ -147,7 +148,6 @@ fn delete_file_from_archive(args: DeleteCommand, umask: Umask) -> anyhow::Result
         exclude.iter().map(|s| s.as_str()).chain(vcs_patterns),
     );
 
-    let destination = resolve_rewrite_output(&args.archive.file, args.output, args.overwrite)?;
     execute_archive_transform(
         &args.archive.file,
         destination,

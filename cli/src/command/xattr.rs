@@ -241,7 +241,6 @@ impl<'a> DumpOption<'a> {
 #[hooq::hooq(anyhow)]
 fn archive_get_xattr(args: GetXattrCommand) -> anyhow::Result<()> {
     let limits = kdf_cost_limits(args.limit_kdf);
-    let password = ask_password(args.password)?;
     if args.files.files.is_empty() {
         return Ok(());
     }
@@ -252,6 +251,7 @@ fn archive_get_xattr(args: GetXattrCommand) -> anyhow::Result<()> {
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
 
     let mut source = SplitArchiveReader::new(collect_split_archives(&args.archive.file)?)?;
+    let password = ask_password(args.password)?;
     let read_options = crate::command::read_options(password.as_deref(), limits);
     let stdout = io::stdout();
     let mut output = stdout.lock();
@@ -294,14 +294,15 @@ fn archive_get_xattr(args: GetXattrCommand) -> anyhow::Result<()> {
 #[hooq::hooq(anyhow)]
 fn archive_set_xattr(args: SetXattrCommand, umask: Umask) -> anyhow::Result<()> {
     let limits = kdf_cost_limits(args.limit_kdf);
+    if !args.restore_from_stdin && args.restore.is_none() && args.files.files.is_empty() {
+        return Ok(());
+    }
     let password = ask_password(args.password)?;
     let files = args.files.files;
     let set_strategy = if args.restore_from_stdin {
         SetAttrStrategy::Restore(parse_dump(io::stdin().lock())?)
     } else if let Some(path) = args.restore.as_deref() {
         SetAttrStrategy::Restore(parse_dump(io::BufReader::new(fs::File::open(path)?))?)
-    } else if files.is_empty() {
-        return Ok(());
     } else {
         let globs = GlobPatterns::new(files.iter().map(|p| p.as_str()))?;
         let value = args.value.unwrap_or_default();

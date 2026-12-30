@@ -524,7 +524,6 @@ fn list_archive(ctx: &crate::cli::GlobalContext, args: ListCommand) -> anyhow::R
         );
     }
     let limits = kdf_cost_limits(args.limit_kdf);
-    let password = ask_password(args.password)?;
     let time_filters = TimeFilterResolver {
         newer_ctime_than: args.newer_ctime_than.as_deref(),
         older_ctime_than: args.older_ctime_than.as_deref(),
@@ -581,6 +580,7 @@ fn list_archive(ctx: &crate::cli::GlobalContext, args: ListCommand) -> anyhow::R
     );
 
     let mut source = SplitArchiveReader::new(collect_split_archives(&archive)?)?;
+    let password = ask_password(args.password)?;
     let password = password.as_deref();
     let read_options = crate::command::read_options(password, limits);
     let mut entries = Vec::new();
