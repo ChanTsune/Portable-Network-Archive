@@ -380,7 +380,7 @@ impl<T: Chunk + ?Sized> Chunk for &mut T {
 /// # }
 /// ```
 #[deprecated(
-    since = "TBD",
+    since = "0.43.0",
     note = "use `io::read_signature` followed by `io::read_chunks` with `u32::MAX` to preserve the previous length limit"
 )]
 #[inline]
@@ -426,7 +426,7 @@ pub fn read_as_chunks<R: Read>(
 /// # }
 /// ```
 #[deprecated(
-    since = "TBD",
+    since = "0.43.0",
     note = "use `bytes::read_signature` followed by `bytes::read_chunks` on the remaining slice with `u32::MAX` to preserve the previous length limit"
 )]
 #[inline]
