@@ -46,7 +46,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read # Current refs and workflow definitions
-      pull-requests: read # Open PR commit membership
+      pull-requests: read # Check the PR head before retrying semver label updates
       checks: read # Runner-allocation annotations
       actions: write # Individual job reruns
     steps:
@@ -55,40 +55,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           REPO_ID: ${{ github.event.repository.id }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           APPLY: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
         run: |
           set -euo pipefail
-
-          # List current main and same-repository open PR commits; a matching head
-          # proves membership without enumerating the other PRs' commits.
-          scope() {
-            local source=${1:-} main pulls heads pr base head commits
-            main=$(gh api "repos/$GH_REPO/git/ref/heads/$DEFAULT_BRANCH" | jq -r '.object.sha') || return
-            printf '%s\t0\t%s\n' "$main" "$main"
-            if [[ "$source" == "$main" && "${2:-}" != pull_request ]]; then
-              return
-            fi
-            pulls=$(gh api "repos/$GH_REPO/pulls?state=open&per_page=100" --paginate --slurp |
-              jq -c --argjson repo "$REPO_ID" '[.[][] | select(.head.repo.id == $repo)]') || return
-            heads=$(jq -r --arg source "$source" '.[] | select(.head.sha == $source) | [.head.sha, .number, .head.sha] | @tsv' <<< "$pulls") || return
-            if [[ -n "$heads" ]]; then
-              printf '%s\n' "$heads"
-              return
-            fi
-            # The PR commits endpoint stops at 250 commits even with pagination.
-            while IFS=$'\t' read -r pr base head; do
-              [[ -n "$pr" ]] || continue
-              commits=$(gh api "repos/$GH_REPO/compare/$base...$head?per_page=100" --paginate --slurp |
-                jq -r --argjson pr "$pr" --arg head "$head" --arg source "$source" '
-                  .[0].total_commits as $total | [.[].commits[]] |
-                  if length != $total or (length > 0 and last.sha != $head) then error("Incomplete PR commits") else . end |
-                  .[] | select($source == "" or .sha == $source) | [.sha, $pr, $head] | @tsv') || return
-              if [[ -n "$commits" ]]; then printf '%s\n' "$commits"; fi
-            done <<< "$(jq -r '.[] | [.number, .base.sha, .head.sha] | @tsv' <<< "$pulls")"
-          }
 
           runnerless='has("runner_id") and (.runner_id == null or .runner_id == 0) and
             has("runner_name") and (.runner_name == null or .runner_name == "") and .steps == [] and
@@ -98,7 +69,7 @@ jobs:
 
           retry_run() {
             local run=$1 id attempt sha path event branch jobs candidates job origin previous original target annotations workflow
-            local members main member_pr event_pr encoded_branch encoded_tag tag_sha refs artifacts
+            local event_pr pr_head encoded_branch encoded_tag tag_sha refs artifacts
             # Attempt 1 is the original; GitHub allows 50 reruns shared by all jobs in the run.
             if ! jq -e --argjson repo "$REPO_ID" --arg cutoff "$cutoff" '
               .head_repository.id == $repo and
@@ -154,38 +125,28 @@ jobs:
                 encoded_tag=$(jq -nr --arg ref "refs/tags/$branch" '$ref | @uri')
                 tag_sha=$(gh api "repos/$GH_REPO/commits/$encoded_tag" --jq '.sha')
                 [[ "$tag_sha" == "$sha" ]] || return 0
-              else
-                members=$(scope "$sha" "$event" | sort)
-                main=$(awk -F '\t' '$2 == 0 {print $1}' <<< "$members")
-                member_pr=$(awk -F '\t' -v sha="$sha" '$1 == sha && $2 != 0 {print $2; exit}' <<< "$members")
-                case "$event" in
-                  pull_request) [[ -n "$member_pr" ]] || return 0 ;;
-                  schedule|workflow_dispatch) [[ "$sha" == "$main" && "$branch" == "$DEFAULT_BRANCH" ]] || return 0 ;;
-                  push)
-                    [[ "$sha" == "$main" || -n "$member_pr" ]] || return 0
-                    [[ -n "$branch" ]] || return 0
-                    encoded_branch=$(jq -nr --arg ref "$branch" '$ref | @uri')
-                    refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$encoded_branch")
-                    if jq -e --arg ref "refs/tags/$branch" 'any(.[]; .ref == $ref)' <<< "$refs" >/dev/null; then
-                      return 0
-                    fi
-                    refs=$(gh api "repos/$GH_REPO/git/matching-refs/heads/$encoded_branch")
-                    if ! jq -e --arg ref "refs/heads/$branch" 'any(.[]; .ref == $ref)' <<< "$refs" >/dev/null &&
-                       ! jq -e --arg branch "$branch" --arg sha "$sha" --argjson repo "$REPO_ID" '
-                         any(.pull_requests[]; .head.ref == $branch and .head.sha == $sha and .head.repo.id == $repo)' <<< "$run" >/dev/null; then
-                      return 0
-                    fi
-                    ;;
-                esac
+              elif [[ "$event" == push ]]; then
+                [[ -n "$branch" ]] || return 0
+                encoded_branch=$(jq -nr --arg ref "$branch" '$ref | @uri')
+                refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$encoded_branch")
+                if jq -e --arg ref "refs/tags/$branch" 'any(.[]; .ref == $ref)' <<< "$refs" >/dev/null; then
+                  return 0
+                fi
+                refs=$(gh api "repos/$GH_REPO/git/matching-refs/heads/$encoded_branch")
+                if ! jq -e --arg ref "refs/heads/$branch" 'any(.[]; .ref == $ref)' <<< "$refs" >/dev/null &&
+                   ! jq -e --arg branch "$branch" --arg sha "$sha" --argjson repo "$REPO_ID" '
+                     any(.pull_requests[]; .head.ref == $branch and .head.sha == $sha and .head.repo.id == $repo)' <<< "$run" >/dev/null; then
+                  return 0
+                fi
               fi
 
               case "$path:$event" in
                 .github/workflows/semver-checks.yml:pull_request)
                   # Do not let an old PR attempt edit labels on a newer head.
                   event_pr=$(jq -r --arg sha "$sha" '.pull_requests | select(length == 1 and .[0].head.sha == $sha) | .[0].number' <<< "$run")
-                  if ! awk -F '\t' -v sha="$sha" -v pr="$event_pr" '$1 == sha && $2 == pr && $3 == sha {found=1} END {exit !found}' <<< "$members"; then
-                    return 0
-                  fi
+                  [[ -n "$event_pr" ]] || return 0
+                  pr_head=$(gh api "repos/$GH_REPO/pulls/$event_pr" --jq '.head.sha')
+                  [[ "$pr_head" == "$sha" ]] || return 0
                   ;;
                 .github/workflows/fuzz.yml:*)
                   artifacts=$(gh api "repos/$GH_REPO/actions/runs/$id/artifacts?per_page=100" --paginate --slurp | jq -c '[.[].artifacts[]]')
@@ -197,13 +158,10 @@ jobs:
 
               if [[ "$APPLY" == true ]]; then
                 # A concurrent rerun or a changed source must not reuse this selection.
-                local current_scope current_run
+                local current_run
                 if [[ "$path" == .github/workflows/release.yml && "$event" == push ]]; then
                   tag_sha=$(gh api "repos/$GH_REPO/commits/$encoded_tag" --jq '.sha')
                   [[ "$tag_sha" == "$sha" ]] || return 0
-                else
-                  current_scope=$(scope "$sha" "$event" | sort)
-                  [[ "$current_scope" == "$members" ]] || return 0
                 fi
                 current_run=$(gh api "repos/$GH_REPO/actions/runs/$id")
                 if ! jq -e --argjson run "$run" '
@@ -225,18 +183,13 @@ jobs:
             [[ "$(jq -r '.run_attempt' <<< "$run")" == "$RUN_ATTEMPT" ]] || exit 0
             retry_run "$run"
           else
-            shas=$(scope | cut -f1 | sort -u)
-            while IFS= read -r sha; do
-              runs=$(gh api "repos/$GH_REPO/actions/runs?head_sha=$sha&status=completed&created=%3E%3D$cutoff&per_page=100" --paginate --slurp |
-                jq -c '[.[].workflow_runs[]] | if length >= 1000 then error("Incomplete workflow runs") else .[] end | select(.path != ".github/workflows/release.yml" or .event != "push")')
-              while IFS= read -r run; do
-                [[ -n "$run" ]] || continue
-                retry_run "$run"
-              done <<< "$runs"
-            done <<< "$shas"
-            # A release tag can remain current after main has advanced.
-            runs=$(gh api "repos/$GH_REPO/actions/workflows/release.yml/runs?event=push&status=completed&created=%3E%3D$cutoff&per_page=100" --paginate --slurp |
-              jq -c '[.[].workflow_runs[]] | if length >= 1000 then error("Incomplete workflow runs") else .[] end')
+            # Search by conclusion so successful runs do not fill the API's 1,000-result limit.
+            runs=$(
+              for conclusion in failure cancelled timed_out; do
+                gh api "repos/$GH_REPO/actions/runs?status=$conclusion&created=%3E%3D$cutoff&per_page=100" --paginate --slurp |
+                  jq -c '.[0].total_count as $total | [.[].workflow_runs[]] | if length < $total then error("Incomplete workflow runs") else .[] end' || exit 1
+              done | jq -sc 'unique_by(.id)[]'
+            )
             while IFS= read -r run; do
               [[ -n "$run" ]] || continue
               retry_run "$run"
