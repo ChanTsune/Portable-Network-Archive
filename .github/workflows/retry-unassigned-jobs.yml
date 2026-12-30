@@ -2,21 +2,21 @@ name: Retry unassigned CI jobs
 
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers] Only the trusted default-branch workflow runs; no triggering workflow code or artifacts are used.
-    workflows:
+    workflows: # Immediate retries. Scheduled and manual scans also cover other workflows.
       - actions-lint
-      - rust-bench # bench.yml
-      - bsdtar compatibility # bsdtar-compat.yml
-      - CodeQL Advanced # codeql.yml
+      - rust-bench
+      - bsdtar compatibility
+      - CodeQL Advanced
       - doc-check
       - format
-      - Fuzzing with cargo fuzz # fuzz.yml
+      - Fuzzing with cargo fuzz
       - Release
-      - rust-clippy analyze # rust-clippy.yml
+      - rust-clippy analyze
       - semver-checks
       - test
       - tier3
-      - VM Tests # vm.yml
-      - Build Webassembly # webassembly.yml
+      - VM Tests
+      - Build Webassembly
     types: [completed]
   schedule:
     - cron: '23 3 * * *' # Catch up missed completion events.
@@ -104,7 +104,7 @@ jobs:
               .head_repository.id == $repo and
               .status == "completed" and .run_attempt >= 1 and .run_attempt <= 50 and .created_at > $cutoff and
               (.event == "push" or .event == "pull_request" or .event == "schedule" or .event == "workflow_dispatch") and
-              (.path | test("^\\.github/workflows/(actions-lint|bench|bsdtar-compat|codeql|doc-check|format|fuzz|release|rust-clippy|semver-checks|test|tier3|vm|webassembly)\\.yml$"))
+              .path != ".github/workflows/retry-unassigned-jobs.yml"
               ' <<< "$run" >/dev/null; then
               return 0
             fi
