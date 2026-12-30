@@ -140,6 +140,18 @@ impl<'d> Archive<&'d [u8]> {
         RawEntries::<'s, 'd>(self)
     }
 
+    /// Returns an iterator over normal entries, including those in solid entries.
+    ///
+    /// Solid entries are decoded using `options`. Normal entry payloads are not
+    /// decoded.
+    #[inline]
+    pub fn entries_slice_with_options<'a>(
+        &'a mut self,
+        options: &ReadOptions,
+    ) -> impl Iterator<Item = io::Result<NormalEntry<Cow<'d, [u8]>>>> + 'a {
+        self.entries_slice().extract_solid_entries(options)
+    }
+
     /// Reads the next part of a split archive from `bytes`.
     ///
     /// Read entries to the end of the current part before calling this method.
@@ -233,6 +245,18 @@ impl<'a, 'r> Entries<'a, 'r> {
         options: &ReadOptions,
     ) -> impl Iterator<Item = io::Result<NormalEntry<Cow<'r, [u8]>>>> + 'a {
         ExtractSolidEntries::new(self, options)
+    }
+
+    /// Returns an iterator over the entries in the archive, excluding entries in solid mode.
+    #[inline]
+    pub fn skip_solid(self) -> impl Iterator<Item = io::Result<NormalEntry<Cow<'r, [u8]>>>> + 'a {
+        self.filter_map(|it| match it {
+            Ok(e) => match e {
+                ReadEntry::Solid(_) => None,
+                ReadEntry::Normal(r) => Some(Ok(r)),
+            },
+            Err(e) => Some(Err(e)),
+        })
     }
 }
 
@@ -386,6 +410,35 @@ mod tests {
                 .iter()
                 .all(|entry| entry.data.iter().all(|data| matches!(data, Cow::Owned(_))))
         );
+    }
+
+    #[test]
+    fn skip_solid_excludes_solid_entries() {
+        let bytes = archive_with_normal_and_solid_entries();
+        let mut archive = Archive::read_header_from_slice(&bytes).unwrap();
+        let entries = archive
+            .entries_slice()
+            .skip_solid()
+            .collect::<io::Result<Vec<_>>>()
+            .unwrap();
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].header().path(), "normal");
+    }
+
+    #[test]
+    fn entries_slice_with_options_extracts_solid_entries() {
+        let bytes = archive_with_normal_and_solid_entries();
+        let mut archive = Archive::read_header_from_slice(&bytes).unwrap();
+        let entries = archive
+            .entries_slice_with_options(&ReadOptions::builder().build())
+            .collect::<io::Result<Vec<_>>>()
+            .unwrap();
+
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].header().path(), "normal");
+        assert_eq!(entries[1].header().path(), "solid-1");
+        assert_eq!(entries[2].header().path(), "solid-2");
     }
 
     #[test]
