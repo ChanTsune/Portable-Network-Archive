@@ -1304,6 +1304,28 @@ impl ReadOptionsBuilder {
         }
     }
 
+    /// Sets the password.
+    ///
+    /// Accepts both UTF-8 strings and arbitrary byte slices.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use libpna::ReadOptions;
+    ///
+    /// // String password
+    /// ReadOptions::builder().password(Some("my_password"));
+    ///
+    /// // Byte slice password
+    /// ReadOptions::builder().password(Some(b"binary_password"));
+    /// ReadOptions::builder().password(Some(&[0x01, 0x02, 0x03, 0x04]));
+    /// ```
+    #[inline]
+    pub fn password<B: AsRef<[u8]>>(&mut self, password: Option<B>) -> &mut Self {
+        self.password = password.map(|it| it.as_ref().to_vec());
+        self
+    }
+
     /// Sets the key derivation cost policy.
     ///
     /// By default, costs are unrestricted.
@@ -1330,6 +1352,17 @@ mod tests {
     use super::*;
     #[cfg(all(target_family = "wasm", target_os = "unknown"))]
     use wasm_bindgen_test::wasm_bindgen_test as test;
+
+    #[test]
+    fn read_options_builder_password() {
+        let options = ReadOptions::builder().password(Some("password")).build();
+        assert_eq!(options.password.as_deref(), Some(b"password".as_slice()));
+        let options = ReadOptions::builder()
+            .password(Some("password"))
+            .password(None::<&[u8]>)
+            .build();
+        assert_eq!(options.password, None);
+    }
 
     #[test]
     fn try_build_derives_key_at_build() {
