@@ -544,18 +544,16 @@ impl<T: AsRef<[u8]>> SolidEntry<T> {
         &'a self,
         options: O,
     ) -> io::Result<impl Iterator<Item = io::Result<NormalEntry>> + use<'a, T, O>> {
-        let reader = decrypt_reader(
+        let reader = EntryReader::new(
             self.encoded_reader(),
+            self.header.compression,
             self.header.encryption,
             self.header.cipher_mode,
             self.phsf.as_deref(),
             &options,
-            ChunkType::SHED,
-            &self.header.to_bytes(),
+            (ChunkType::SHED, self.header.to_bytes()),
         )?;
-        let reader = decompress_reader(reader, self.header.compression)?;
-
-        Ok(EntryIterator(EntryReader(reader)))
+        Ok(EntryIterator(reader))
     }
 
     /// Consumes this solid entry and returns a streaming iterator of normal
@@ -572,17 +570,16 @@ impl<T: AsRef<[u8]>> SolidEntry<T> {
             .map(io::Cursor::new)
             .collect::<Vec<_>>();
         let chain = ChainReader::new(bufs);
-        let reader = decrypt_reader(
+        let reader = EntryReader::new(
             chain,
+            self.header.compression,
             self.header.encryption,
             self.header.cipher_mode,
             self.phsf.as_deref(),
             options,
-            ChunkType::SHED,
-            &self.header.to_bytes(),
+            (ChunkType::SHED, self.header.to_bytes()),
         )?;
-        let reader = decompress_reader(reader, self.header.compression)?;
-        Ok(EntryIterator(EntryReader(reader)))
+        Ok(EntryIterator(reader))
     }
 }
 
@@ -694,6 +691,20 @@ where
     }
 }
 
+pub(crate) fn parse_solid_header(data: &[u8]) -> io::Result<SolidHeader> {
+    let header = SolidHeader::try_from(data)?;
+    if header.major != 0 || header.minor != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "solid entry version {}.{} is not supported",
+                header.major, header.minor
+            ),
+        ));
+    }
+    Ok(header)
+}
+
 impl<T> SolidEntry<T>
 where
     RawChunk<T>: Chunk,
@@ -723,7 +734,7 @@ where
                     ),
                 ));
             } else {
-                SolidHeader::try_from(first_chunk.data())?
+                parse_solid_header(first_chunk.data())?
             }
         } else {
             return Err(io::Error::new(
@@ -731,15 +742,6 @@ where
                 format!("`{}` chunk not found", ChunkType::SHED),
             ));
         };
-        if header.major != 0 || header.minor != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!(
-                    "solid entry version {}.{} is not supported",
-                    header.major, header.minor
-                ),
-            ));
-        }
         let mut extra = vec![];
         let mut data = vec![];
         let mut phsf = None;
@@ -783,6 +785,101 @@ where
     }
 }
 
+pub(crate) struct MetadataChunks {
+    metadata: Metadata,
+    ctime: Option<i64>,
+    mtime: Option<i64>,
+    atime: Option<i64>,
+    ctime_ns: Option<u32>,
+    mtime_ns: Option<u32>,
+    atime_ns: Option<u32>,
+    permission: Option<Permission>,
+}
+
+impl MetadataChunks {
+    pub(crate) fn new() -> Self {
+        Self {
+            metadata: Metadata {
+                raw_file_size: None,
+                ..Metadata::new()
+            },
+            ctime: None,
+            mtime: None,
+            atime: None,
+            ctime_ns: None,
+            mtime_ns: None,
+            atime_ns: None,
+            permission: None,
+        }
+    }
+
+    pub(crate) fn read(&mut self, ty: ChunkType, data: &[u8]) -> io::Result<bool> {
+        let metadata = &mut self.metadata;
+        match ty {
+            ChunkType::fSIZ => metadata.raw_file_size = Some(u128_from_be_bytes_last(data)),
+            ChunkType::cTIM => self.ctime = Some(seconds(data)?),
+            ChunkType::mTIM => self.mtime = Some(seconds(data)?),
+            ChunkType::aTIM => self.atime = Some(seconds(data)?),
+            ChunkType::cTNS => self.ctime_ns = Some(nanos(data)?),
+            ChunkType::mTNS => self.mtime_ns = Some(nanos(data)?),
+            ChunkType::aTNS => self.atime_ns = Some(nanos(data)?),
+            ChunkType::fPRM => self.permission = Some(Permission::try_from_bytes(data)?),
+            ChunkType::fUId => metadata.owner_uid = Some(OwnerUid::try_from_bytes(data)?),
+            ChunkType::fGId => metadata.owner_gid = Some(OwnerGid::try_from_bytes(data)?),
+            ChunkType::fONm => {
+                metadata.owner_user_name = Some(OwnerUserName::try_from_bytes(data)?)
+            }
+            ChunkType::fGNm => {
+                metadata.owner_group_name = Some(OwnerGroupName::try_from_bytes(data)?)
+            }
+            ChunkType::fOSi => metadata.owner_user_sid = Some(OwnerUserSid::try_from_bytes(data)?),
+            ChunkType::fGSi => {
+                metadata.owner_group_sid = Some(OwnerGroupSid::try_from_bytes(data)?)
+            }
+            ChunkType::fMOd => {
+                metadata.permission_mode = Some(PermissionMode::try_from_bytes(data)?)
+            }
+            ChunkType::xATR => metadata
+                .xattrs
+                .push(ExtendedAttribute::try_from_bytes(data)?),
+            ChunkType::fLTP => metadata.link_target_type = LinkTargetType::try_from_bytes(data)?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn finish(mut self, encoded_size: usize) -> Metadata {
+        let metadata = &mut self.metadata;
+        metadata.compressed_size = encoded_size;
+        metadata.created = self
+            .ctime
+            .map(|s| Duration::from_seconds_nanos(s, self.ctime_ns.unwrap_or(0)));
+        metadata.modified = self
+            .mtime
+            .map(|s| Duration::from_seconds_nanos(s, self.mtime_ns.unwrap_or(0)));
+        metadata.accessed = self
+            .atime
+            .map(|s| Duration::from_seconds_nanos(s, self.atime_ns.unwrap_or(0)));
+
+        // Legacy permission values are fallback facets only when none of the
+        // modern counterparts occurred, regardless of chunk order.
+        if let Some(p) = &self.permission
+            && metadata.owner_uid.is_none()
+            && metadata.owner_gid.is_none()
+            && metadata.owner_user_name.is_none()
+            && metadata.owner_group_name.is_none()
+            && metadata.permission_mode.is_none()
+        {
+            metadata.owner_uid = Some(OwnerUid::from(p.uid()));
+            metadata.owner_gid = Some(OwnerGid::from(p.gid()));
+            metadata.owner_user_name = OwnerUserName::new(p.uname()).ok();
+            metadata.owner_group_name = OwnerGroupName::new(p.gname()).ok();
+            metadata.permission_mode = Some(PermissionMode::from(p.permissions()));
+        }
+        self.metadata
+    }
+}
+
 /// A normal entry in a PNA archive.
 ///
 /// Each entry stores its own data and metadata and can be decoded independently
@@ -806,6 +903,20 @@ where
     fn try_from(entry: RawEntry<T>) -> Result<Self, Self::Error> {
         Self::parse_chunks(entry.0)
     }
+}
+
+pub(crate) fn parse_normal_header(data: &[u8]) -> io::Result<EntryHeader> {
+    let header = EntryHeader::try_from(data)?;
+    if header.major != 0 || header.minor != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "entry version {}.{} is not supported",
+                header.major, header.minor
+            ),
+        ));
+    }
+    Ok(header)
 }
 
 impl<T> NormalEntry<T>
@@ -837,43 +948,18 @@ where
                     ),
                 ));
             }
-            EntryHeader::try_from(first_chunk.data())?
+            parse_normal_header(first_chunk.data())?
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("`{}` chunk not found", ChunkType::FHED),
             ));
         };
-        if header.major != 0 || header.minor != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!(
-                    "entry version {}.{} is not supported",
-                    header.major, header.minor
-                ),
-            ));
-        }
         let mut compressed_size = 0;
         let mut extra = vec![];
         let mut data = vec![];
-        let mut xattrs = vec![];
-        let mut size = None;
         let mut phsf = None;
-        let mut ctime = None;
-        let mut mtime = None;
-        let mut atime = None;
-        let mut ctime_ns = None;
-        let mut mtime_ns = None;
-        let mut atime_ns = None;
-        let mut permission = None;
-        let mut link_target_type = None;
-        let mut owner_uid = None;
-        let mut owner_gid = None;
-        let mut owner_user_name = None;
-        let mut owner_group_name = None;
-        let mut owner_user_sid = None;
-        let mut owner_group_sid = None;
-        let mut permission_mode = None;
+        let mut metadata = MetadataChunks::new();
         let mut terminated = false;
         for chunk in chunks {
             match chunk.ty {
@@ -891,33 +977,7 @@ where
                     compressed_size += chunk.data().len();
                     data.push(chunk.data);
                 }
-                ChunkType::fSIZ => size = Some(u128_from_be_bytes_last(chunk.data())),
-                ChunkType::cTIM => ctime = Some(seconds(chunk.data())?),
-                ChunkType::mTIM => mtime = Some(seconds(chunk.data())?),
-                ChunkType::aTIM => atime = Some(seconds(chunk.data())?),
-                ChunkType::cTNS => ctime_ns = Some(nanos(chunk.data())?),
-                ChunkType::mTNS => mtime_ns = Some(nanos(chunk.data())?),
-                ChunkType::aTNS => atime_ns = Some(nanos(chunk.data())?),
-                ChunkType::fPRM => permission = Some(Permission::try_from_bytes(chunk.data())?),
-                ChunkType::fUId => owner_uid = Some(OwnerUid::try_from_bytes(chunk.data())?),
-                ChunkType::fGId => owner_gid = Some(OwnerGid::try_from_bytes(chunk.data())?),
-                ChunkType::fONm => {
-                    owner_user_name = Some(OwnerUserName::try_from_bytes(chunk.data())?)
-                }
-                ChunkType::fGNm => {
-                    owner_group_name = Some(OwnerGroupName::try_from_bytes(chunk.data())?)
-                }
-                ChunkType::fOSi => {
-                    owner_user_sid = Some(OwnerUserSid::try_from_bytes(chunk.data())?)
-                }
-                ChunkType::fGSi => {
-                    owner_group_sid = Some(OwnerGroupSid::try_from_bytes(chunk.data())?)
-                }
-                ChunkType::fMOd => {
-                    permission_mode = Some(PermissionMode::try_from_bytes(chunk.data())?)
-                }
-                ChunkType::xATR => xattrs.push(ExtendedAttribute::try_from_bytes(chunk.data())?),
-                ChunkType::fLTP => link_target_type = LinkTargetType::try_from_bytes(chunk.data())?,
+                ty if metadata.read(ty, chunk.data())? => {}
                 _ => {
                     if chunk.ty.is_critical() {
                         return Err(io::Error::new(
@@ -935,53 +995,11 @@ where
                 format!("unterminated entry: `{}` chunk not found", ChunkType::FEND),
             ));
         }
-        let ctime = ctime.map(|s| Duration::from_seconds_nanos(s, ctime_ns.unwrap_or(0)));
-        let mtime = mtime.map(|s| Duration::from_seconds_nanos(s, mtime_ns.unwrap_or(0)));
-        let atime = atime.map(|s| Duration::from_seconds_nanos(s, atime_ns.unwrap_or(0)));
-
-        // A legacy `fPRM` chunk supplies five owner facets (all but the two
-        // SIDs, which it doesn't carry). If none of them arrived as their own
-        // chunk, treat the fPRM values as those facets. This must run after
-        // the chunk loop above, not inside the `fPRM` match arm: chunk order
-        // within an entry isn't guaranteed, so a facet chunk can arrive
-        // either side of `fPRM`, and the fill must not depend on which.
-        if let Some(p) = &permission
-            && owner_uid.is_none()
-            && owner_gid.is_none()
-            && owner_user_name.is_none()
-            && owner_group_name.is_none()
-            && permission_mode.is_none()
-        {
-            owner_uid = Some(OwnerUid::from(p.uid()));
-            owner_gid = Some(OwnerGid::from(p.gid()));
-            // fPRM's uname/gname are already bounded to 255 bytes on the
-            // wire (a 1-byte length prefix), so this can't fail in
-            // practice; `.ok()` just avoids a second, redundant bound.
-            owner_user_name = OwnerUserName::new(p.uname()).ok();
-            owner_group_name = OwnerGroupName::new(p.gname()).ok();
-            permission_mode = Some(PermissionMode::from(p.permissions()));
-        }
-
         Ok(Self {
             header,
             phsf,
             extra,
-            metadata: Metadata {
-                raw_file_size: size,
-                compressed_size,
-                created: ctime,
-                modified: mtime,
-                accessed: atime,
-                link_target_type,
-                owner_uid,
-                owner_gid,
-                owner_user_name,
-                owner_group_name,
-                owner_user_sid,
-                owner_group_sid,
-                permission_mode,
-                xattrs,
-            },
+            metadata: metadata.finish(compressed_size),
             data,
         })
     }
@@ -1240,17 +1258,15 @@ impl<T: AsRef<[u8]>> NormalEntry<T> {
     /// ```
     #[inline]
     pub fn reader(&self, option: impl ReadOption) -> io::Result<EntryDataReader<'_>> {
-        let decrypt_reader = decrypt_reader(
+        Ok(EntryDataReader(EntryReader::new(
             self.encoded_reader(),
+            self.header.compression,
             self.header.encryption,
             self.header.cipher_mode,
             self.phsf.as_deref(),
             option,
-            ChunkType::FHED,
-            &self.header.to_bytes(),
-        )?;
-        let reader = decompress_reader(decrypt_reader, self.header.compression)?;
-        Ok(EntryDataReader(EntryReader(reader)))
+            (ChunkType::FHED, self.header.to_bytes()),
+        )?))
     }
 }
 

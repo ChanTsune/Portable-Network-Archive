@@ -1,20 +1,32 @@
 //! PNA chunk integrity calculation and validation.
 
+use crc32fast::Hasher;
 use std::io;
 
 /// Calculates the CRC-32 checksum of a chunk type and data field.
 #[inline]
 pub(crate) fn chunk_crc(ty: &[u8; 4], data: &[u8]) -> u32 {
-    let mut crc = crc32fast::Hasher::new();
-    crc.update(ty);
+    let mut crc = chunk_hasher(ty);
     crc.update(data);
     crc.finalize()
+}
+
+#[inline]
+pub(crate) fn chunk_hasher(ty: &[u8; 4]) -> Hasher {
+    let mut hasher = Hasher::new();
+    hasher.update(ty);
+    hasher
 }
 
 /// Validates a stored chunk CRC-32 checksum.
 #[inline]
 pub(crate) fn validate_chunk_crc(ty: &[u8; 4], data: &[u8], stored: u32) -> io::Result<()> {
-    if stored != chunk_crc(ty, data) {
+    verify_chunk_crc(stored, chunk_crc(ty, data))
+}
+
+#[inline]
+pub(crate) fn verify_chunk_crc(stored: u32, computed: u32) -> io::Result<()> {
+    if stored != computed {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "broken chunk"));
     }
     Ok(())

@@ -1,4 +1,5 @@
 use crate::{Chunk, ChunkType, MIN_CHUNK_BYTES_SIZE, RawChunk, util::io::try_zeroed_vec};
+use crc32fast::Hasher;
 use std::{io, mem};
 
 /// Reads and validates one PNA chunk from `reader`.
@@ -26,29 +27,73 @@ pub fn read_chunk<R: io::Read + ?Sized>(
     reader: &mut R,
     max_data_len: u32,
 ) -> io::Result<RawChunk<Vec<u8>>> {
-    let mut length = [0u8; mem::size_of::<u32>()];
-    reader.read_exact(&mut length)?;
-    let length = u32::from_be_bytes(length);
-    crate::format::check_chunk_length_limit(length, max_data_len)?;
-
-    let mut ty = [0u8; mem::size_of::<ChunkType>()];
-    reader.read_exact(&mut ty)?;
-    let chunk_type = ChunkType::new(ty)?;
-
+    let (length, ty) = read_chunk_header(reader, max_data_len)?;
     let mut data = try_zeroed_vec(length as usize)?;
-    reader.read_exact(&mut data)?;
-
-    let mut crc = [0u8; mem::size_of::<u32>()];
-    reader.read_exact(&mut crc)?;
-    let crc = u32::from_be_bytes(crc);
-    crate::format::validate_chunk_crc(&ty, &data, crc)?;
-
+    let mut body = ChunkBody::new(length, ty);
+    body.read(reader, &mut data)?;
+    let crc = body.crc().ok_or(io::ErrorKind::UnexpectedEof)?;
     Ok(RawChunk {
         length,
-        ty: chunk_type,
+        ty,
         data,
         crc,
     })
+}
+
+pub(crate) fn read_chunk_header<R: io::Read + ?Sized>(
+    reader: &mut R,
+    max_data_len: u32,
+) -> io::Result<(u32, ChunkType)> {
+    let mut length = [0; 4];
+    reader.read_exact(&mut length)?;
+    let length = u32::from_be_bytes(length);
+    crate::format::check_chunk_length_limit(length, max_data_len)?;
+    let mut ty = [0; 4];
+    reader.read_exact(&mut ty)?;
+    Ok((length, ChunkType::new(ty)?))
+}
+
+pub(crate) struct ChunkBody {
+    remaining: u32,
+    hash: Hasher,
+    crc: Option<u32>,
+}
+
+impl ChunkBody {
+    pub(crate) fn new(length: u32, ty: ChunkType) -> Self {
+        let hash = crate::format::chunk_hasher(ty.as_bytes());
+        Self {
+            remaining: length,
+            hash,
+            crc: None,
+        }
+    }
+
+    pub(crate) fn read<R: io::Read + ?Sized>(
+        &mut self,
+        reader: &mut R,
+        output: &mut [u8],
+    ) -> io::Result<usize> {
+        if self.crc.is_some() {
+            return Ok(0);
+        }
+        let n = output.len().min(self.remaining as usize);
+        reader.read_exact(&mut output[..n])?;
+        self.hash.update(&output[..n]);
+        self.remaining -= n as u32;
+        if self.remaining == 0 {
+            let mut crc = [0; 4];
+            reader.read_exact(&mut crc)?;
+            let crc = u32::from_be_bytes(crc);
+            crate::format::verify_chunk_crc(crc, self.hash.clone().finalize())?;
+            self.crc = Some(crc);
+        }
+        Ok(n)
+    }
+
+    pub(crate) fn crc(&self) -> Option<u32> {
+        self.crc
+    }
 }
 
 /// Writes one PNA chunk to `writer`.

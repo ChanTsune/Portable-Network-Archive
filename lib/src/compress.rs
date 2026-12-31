@@ -3,7 +3,7 @@
 use crate::util::io::TryIntoInner;
 use flate2::{bufread::ZlibDecoder, write::ZlibEncoder};
 use liblzma::{bufread::XzDecoder, write::XzEncoder};
-use std::io::{BufReader, Read, Result, Write};
+use std::io::{self, BufRead, BufReader, Read, Result, Write};
 use zstd::stream::{read::Decoder as ZStdDecoder, write::Encoder as ZstdEncoder};
 
 pub(crate) mod deflate;
@@ -78,6 +78,30 @@ pub(crate) enum DecompressReader<R: Read> {
     ZStd(ZStdDecoder<'static, BufReader<R>>),
     /// XZ decompression using LZMA2.
     Xz(XzDecoder<BufReader<R>>),
+}
+
+impl<R: Read> DecompressReader<R> {
+    pub(crate) fn finish(self) -> Result<R> {
+        let mut source = match self {
+            Self::No(reader) => reader,
+            Self::Deflate(reader) => reader.into_inner(),
+            Self::ZStd(reader) => reader.finish(),
+            Self::Xz(reader) => reader.into_inner(),
+        };
+        loop {
+            match source.fill_buf() {
+                Ok([]) => return Ok(source.into_inner()),
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "trailing data after compressed stream",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
+                Err(error) => return Err(error),
+            }
+        }
+    }
 }
 
 impl<R: Read> Read for DecompressReader<R> {

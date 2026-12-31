@@ -33,6 +33,11 @@ where
     P: Padding,
     cbc::Decryptor<C>: KeyIvInit,
 {
+    #[inline]
+    pub(in crate::cipher) fn into_inner(self) -> R {
+        self.r
+    }
+
     pub(crate) fn new(mut r: R, key: &[u8], iv: &[u8]) -> io::Result<Self> {
         let block_size = cbc::Decryptor::<C>::block_size();
         let mut buf = ArrayVec::new();

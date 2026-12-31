@@ -148,6 +148,34 @@ pub(crate) enum DecryptReader<R: Read> {
     GcmCamellia(DecryptGcmCamellia256Reader<R>),
 }
 
+impl<R: Read> DecryptReader<R> {
+    pub(crate) fn finish(mut self) -> io::Result<R> {
+        let mut byte = [0; 1];
+        loop {
+            match self.read(&mut byte) {
+                Ok(0) => break,
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "encoded data remains after decoding",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(match self {
+            Self::No(reader) => reader,
+            Self::CbcAes(reader) => reader.into_inner(),
+            Self::CbcCamellia(reader) => reader.into_inner(),
+            Self::CtrAes(reader) => reader.into_inner(),
+            Self::CtrCamellia(reader) => reader.into_inner(),
+            Self::GcmAes(reader) => reader.into_inner(),
+            Self::GcmCamellia(reader) => reader.into_inner(),
+        })
+    }
+}
+
 impl<R: Read> Read for DecryptReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
