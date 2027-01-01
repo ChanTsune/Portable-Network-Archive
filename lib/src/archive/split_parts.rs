@@ -143,20 +143,16 @@ impl<W: Write, F: FnMut(u32) -> io::Result<W>> SplitParts<W, F> {
             return self.write_chunk_value(chunk);
         }
 
-        if !ty.is_stream() {
-            if chunk_len > self.chunk_budget {
-                return Err(chunk_does_not_fit_error(chunk_len, self.max_part_bytes()));
+        if ty.is_stream() {
+            if chunk_len > self.chunk_budget || self.remaining > MIN_CHUNK_BYTES_SIZE {
+                return self.put_stream(ty, chunk.data());
             }
-            self.roll_over()?;
-            return self.write_chunk_value(chunk);
+        } else if chunk_len > self.chunk_budget {
+            return Err(chunk_does_not_fit_error(chunk_len, self.max_part_bytes()));
         }
 
-        if chunk_len <= self.chunk_budget && self.remaining <= MIN_CHUNK_BYTES_SIZE {
-            self.roll_over()?;
-            return self.write_chunk_value(chunk);
-        }
-
-        self.put_stream(ty, chunk.data())
+        self.roll_over()?;
+        self.write_chunk_value(chunk)
     }
 
     /// Writes one stream chunk, cutting it at the budget boundary and
