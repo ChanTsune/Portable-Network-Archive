@@ -16,7 +16,7 @@ use nom::{
     branch::alt,
     character::complete::char,
     combinator::{map, opt},
-    multi::{many0, many1, separated_list1},
+    multi::{fold_many0, fold_many1, many1, separated_list1},
 };
 use pna::{DataKind, NormalEntry};
 use std::{borrow::Cow, io, ops::BitOr, path::PathBuf, str::FromStr};
@@ -309,14 +309,14 @@ impl Action {
             .parse(s)
         }
 
-        map((op, many0(perm)), |(op, perms)| {
-            let bits = perms.into_iter().fold(PermBits::default(), BitOr::bitor);
-            match op {
+        map(
+            (op, fold_many0(perm, PermBits::default, BitOr::bitor)),
+            |(op, bits)| match op {
                 Op::Plus => Action::Plus(bits),
                 Op::Minus => Action::Minus(bits),
                 Op::Equal => Action::Equal(bits),
-            }
-        })
+            },
+        )
         .parse(s)
     }
 }
@@ -331,11 +331,12 @@ impl ModeClause {
     #[inline]
     fn parse_from(s: &str) -> nom::IResult<&str, Self> {
         map(
-            (opt(many1(Who::parse_from)), many1(Action::parse_from)),
+            (
+                opt(fold_many1(Who::parse_from, Who::empty, BitOr::bitor)),
+                many1(Action::parse_from),
+            ),
             |(who, actions)| ModeClause {
-                who: who
-                    .map(|w| w.into_iter().fold(Who::empty(), BitOr::bitor))
-                    .unwrap_or(Who::All),
+                who: who.unwrap_or(Who::All),
                 actions,
             },
         )
