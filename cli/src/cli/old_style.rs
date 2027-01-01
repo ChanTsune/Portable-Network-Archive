@@ -84,12 +84,12 @@ pub fn expand_bsdtar_w_option(mut args: Vec<OsString>) -> Vec<OsString> {
 
     let mut iter = args.split_off(after_subcommand).into_iter();
     let mut result = args;
-    let mut past_double_dash = false;
     while let Some(arg) = iter.next() {
-        if !past_double_dash && arg == "--" {
-            past_double_dash = true;
+        if arg == "--" {
             result.push(arg);
-        } else if !past_double_dash && let Some((leading, run_in)) = split_w_option(&arg) {
+            result.extend(iter);
+            break;
+        } else if let Some((leading, run_in)) = split_w_option(&arg) {
             match run_in {
                 Some(value) => {
                     result.extend(leading.map(OsString::from));
