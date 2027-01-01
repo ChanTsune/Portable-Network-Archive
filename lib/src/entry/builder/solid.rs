@@ -226,10 +226,11 @@ impl SolidEntryBuilder {
         )
     }
 
-    /// Adds an extra chunk to the solid entry.
+    /// Adds an extra chunk to the entry.
     #[inline]
-    pub fn add_extra_chunk<T: Into<RawChunk>>(&mut self, chunk: T) {
+    pub fn add_extra_chunk<T: Into<RawChunk>>(&mut self, chunk: T) -> &mut Self {
         self.extra.push(chunk.into());
+        self
     }
 
     /// Sets the maximum chunk size for data written to this solid entry.
