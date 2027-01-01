@@ -286,19 +286,7 @@ where
     where
         F: FnOnce(&mut EntryDataWriter<&mut W>) -> io::Result<()>,
     {
-        write_stream_entry(
-            &mut self.inner,
-            name,
-            DataKind::FILE,
-            attributes.into(),
-            option,
-            self.max_chunk_size,
-            |w| {
-                let mut w = EntryDataWriter(w);
-                f(&mut w)?;
-                Ok(w.0)
-            },
-        )
+        self.write_opaque(name, DataKind::FILE, attributes, option, f)
     }
 
     /// Writes an opaque entry of `kind` using data produced by `f`.
@@ -635,20 +623,7 @@ impl<W: WriteChunk> SolidArchive<W> {
     where
         F: FnOnce(&mut SolidArchiveEntryDataWriter<W>) -> io::Result<()>,
     {
-        let option = WriteOptions::store();
-        write_stream_entry(
-            &mut self.inner,
-            name,
-            DataKind::FILE,
-            attributes.into(),
-            option,
-            self.max_chunk_size,
-            |w| {
-                let mut w = SolidArchiveEntryDataWriter(w);
-                f(&mut w)?;
-                Ok(w.0)
-            },
-        )
+        self.write_opaque(name, DataKind::FILE, attributes, f)
     }
 
     /// Writes an opaque entry of `kind` using data produced by `f`.

@@ -172,20 +172,7 @@ impl SolidEntryBuilder {
     where
         F: FnOnce(&mut SolidEntryDataWriter) -> io::Result<()>,
     {
-        let option = WriteOptions::store();
-        write_stream_entry(
-            &mut self.data,
-            name,
-            DataKind::FILE,
-            attributes.into(),
-            option,
-            self.max_file_chunk_size,
-            |w| {
-                let mut writer = SolidEntryDataWriter(w);
-                f(&mut writer)?;
-                Ok(writer.0)
-            },
-        )
+        self.write_opaque(name, DataKind::FILE, attributes, f)
     }
 
     /// Writes an opaque entry of `kind` using data produced by `f`.
