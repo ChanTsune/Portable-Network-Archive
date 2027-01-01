@@ -45,7 +45,7 @@ impl User {
         let mut buf = null_mut();
         let status =
             unsafe { NetUserGetInfo(PCWSTR::null(), PCWSTR::from_raw(name.as_ptr()), 4, &mut buf) };
-        let _buffer = scopeguard::guard(buf, |buf| {
+        let _buffer = std::mem::DropGuard::new(buf, |buf| {
             if !buf.is_null() {
                 unsafe { NetApiBufferFree(Some(buf.cast())) };
             }

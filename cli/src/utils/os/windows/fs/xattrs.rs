@@ -273,7 +273,7 @@ mod tests {
             .create_new(true)
             .open(&path)
             .unwrap();
-        let _cleanup = scopeguard::guard(&path, |path| {
+        let _cleanup = std::mem::DropGuard::new(&path, |path| {
             let _ = std::fs::remove_file(path);
         });
         let attrs = [attr("PNA_NORMAL", 0), attr("PNA_REQUIRED", 0x80)];

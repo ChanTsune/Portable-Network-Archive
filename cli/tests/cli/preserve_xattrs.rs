@@ -45,7 +45,7 @@ fn preserve_eas_and_follow_links() {
     if root.exists() {
         fs::remove_dir_all(root).unwrap();
     }
-    let _cleanup = scopeguard::guard(root.to_path_buf(), |root| {
+    let _cleanup = std::mem::DropGuard::new(root.to_path_buf(), |root| {
         let _ = fs::remove_dir_all(root);
     });
     fs::create_dir(root).unwrap();

@@ -120,7 +120,6 @@ impl<'a> WindowsGlobParts<'a> {
 
 #[cfg(windows)]
 fn find_matches(search_pattern: &str) -> anyhow::Result<Vec<String>> {
-    use scopeguard::defer;
     use std::{ffi::OsString, io, os::windows::ffi::OsStringExt};
     use windows::{
         Win32::{
@@ -149,11 +148,9 @@ fn find_matches(search_pattern: &str) -> anyhow::Result<Vec<String>> {
             };
         }
     };
-    defer! {
-        unsafe {
-            let _ = FindClose(handle);
-        }
-    }
+    let _close = std::mem::DropGuard::new(handle, |handle| unsafe {
+        let _ = FindClose(handle);
+    });
 
     let mut matches = Vec::new();
     loop {

@@ -65,7 +65,7 @@ fn get_file_id_and_nlinks(path: &Path, follow_symlink: bool) -> io::Result<(File
             None,
         )?;
 
-        let cleanup = scopeguard::guard(handle, |h| {
+        let cleanup = std::mem::DropGuard::new(handle, |h| {
             let _ = windows::Win32::Foundation::CloseHandle(h);
         });
 

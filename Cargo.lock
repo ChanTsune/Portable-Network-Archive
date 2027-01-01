@@ -1869,7 +1869,6 @@ dependencies = [
  "regex",
  "rust-embed",
  "same-file",
- "scopeguard",
  "serde",
  "serde_json",
  "tabled",

@@ -85,7 +85,7 @@ fn builtin_group_name(sid_string: &str) -> String {
     let encoded: Vec<u16> = sid_string.encode_utf16().chain([0]).collect();
     let mut sid = PSID::default();
     unsafe { ConvertStringSidToSidW(PCWSTR::from_raw(encoded.as_ptr()), &mut sid) }.unwrap();
-    let sid = scopeguard::guard(sid, |sid| unsafe {
+    let sid = std::mem::DropGuard::new(sid, |sid| unsafe {
         LocalFree(Some(HLOCAL(sid.0)));
     });
     let mut name_len = 0u32;

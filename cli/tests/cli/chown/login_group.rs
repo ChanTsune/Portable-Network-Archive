@@ -21,7 +21,7 @@ fn primary_group_identity(username: &str) -> (String, String, String) {
             &mut buf,
         )
     };
-    let _buffer = scopeguard::guard(buf, |buf| {
+    let _buffer = std::mem::DropGuard::new(buf, |buf| {
         if !buf.is_null() {
             unsafe { NetApiBufferFree(Some(buf.cast())) };
         }
@@ -33,7 +33,7 @@ fn primary_group_identity(username: &str) -> (String, String, String) {
     // the sub-authority manipulation in the implementation.
     let mut account_sid = PWSTR::null();
     unsafe { ConvertSidToStringSidW(info.usri4_user_sid, &mut account_sid) }.unwrap();
-    let account_sid = scopeguard::guard(account_sid, |sid| unsafe {
+    let account_sid = std::mem::DropGuard::new(account_sid, |sid| unsafe {
         LocalFree(Some(HLOCAL(sid.as_ptr().cast())));
     });
     let account_sid = unsafe { account_sid.to_string() }.unwrap();
@@ -42,7 +42,7 @@ fn primary_group_identity(username: &str) -> (String, String, String) {
     let group_sid: Vec<u16> = group_sid_string.encode_utf16().chain([0]).collect();
     let mut sid = PSID::default();
     unsafe { ConvertStringSidToSidW(PCWSTR::from_raw(group_sid.as_ptr()), &mut sid) }.unwrap();
-    let sid = scopeguard::guard(sid, |sid| unsafe {
+    let sid = std::mem::DropGuard::new(sid, |sid| unsafe {
         LocalFree(Some(HLOCAL(sid.0)));
     });
 
