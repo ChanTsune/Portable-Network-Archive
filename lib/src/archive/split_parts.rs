@@ -144,10 +144,10 @@ impl<W: Write, F: FnMut(u32) -> io::Result<W>> SplitParts<W, F> {
         }
 
         if ty.is_stream() {
-            if chunk_len > self.chunk_budget || self.remaining > MIN_CHUNK_BYTES_SIZE {
+            if self.chunk_budget < chunk_len || MIN_CHUNK_BYTES_SIZE < self.remaining {
                 return self.put_stream(ty, chunk.data());
             }
-        } else if chunk_len > self.chunk_budget {
+        } else if self.chunk_budget < chunk_len {
             return Err(chunk_does_not_fit_error(chunk_len, self.max_part_bytes()));
         }
 
@@ -165,9 +165,9 @@ impl<W: Write, F: FnMut(u32) -> io::Result<W>> SplitParts<W, F> {
                 total += self.write_chunk_value((ty, data))?;
                 return Ok(total);
             }
-            if self.remaining > MIN_CHUNK_BYTES_SIZE {
-                // The longest data length that fits the remaining budget. `chunk_len
-                // > remaining` guarantees `take < data.len()`, so `split_at` can't panic.
+            if MIN_CHUNK_BYTES_SIZE < self.remaining {
+                // The longest data length that fits the remaining budget. `remaining
+                // < chunk_len` guarantees `take < data.len()`, so `split_at` can't panic.
                 let take = self.remaining - MIN_CHUNK_BYTES_SIZE;
                 let (head, tail) = data.split_at(take);
                 total += self.write_chunk_value((ty, head))?;
@@ -504,7 +504,7 @@ mod tests {
         b.write_all(&[7u8; 4096]).unwrap();
         let written = archive.add_entry(b.build().unwrap()).unwrap();
         let count = archive.finalize().unwrap().parts();
-        assert!(count >= 2);
+        assert!(2 <= count);
 
         let part_bytes = part_bytes_within(&parts, max);
         let framing = part_bytes.len() * SPLIT_ARCHIVE_OVERHEAD_BYTES - MIN_CHUNK_BYTES_SIZE;
@@ -527,7 +527,7 @@ mod tests {
             })
             .unwrap();
         let count = archive.finalize().unwrap().parts();
-        assert!(count >= 2);
+        assert!(2 <= count);
 
         let part_bytes = part_bytes_within(&parts, max);
         assert_eq!(read_all_parts(&part_bytes, None), vec![7u8; 4096]);
@@ -545,7 +545,7 @@ mod tests {
         archive.finalize().unwrap();
 
         let parts = parts.borrow();
-        assert!(parts.len() >= 2);
+        assert!(2 <= parts.len());
         assert_eq!(parts[0].0.borrow().len(), max);
     }
 
@@ -567,7 +567,7 @@ mod tests {
         b.write_all(REPRESENTATIVE).unwrap();
         archive.add_entry(b.build().unwrap()).unwrap();
         let count = archive.finalize().unwrap().parts();
-        assert!(count >= 2);
+        assert!(2 <= count);
 
         let part_bytes = part_bytes_within(&parts, max);
         assert_eq!(
@@ -588,7 +588,7 @@ mod tests {
             .unwrap();
         archive.add_entry(solid.build().unwrap()).unwrap();
         let count = archive.finalize().unwrap().parts();
-        assert!(count >= 2);
+        assert!(2 <= count);
 
         let part_bytes = part_bytes_within(&parts, max);
         assert_eq!(read_all_solid_parts(&part_bytes), vec![7u8; 4096]);
@@ -604,7 +604,7 @@ mod tests {
             .write_file("f".into(), Metadata::new(), |w| w.write_all(&[7u8; 4096]))
             .unwrap();
         let count = archive.finalize().unwrap().parts();
-        assert!(count >= 2);
+        assert!(2 <= count);
 
         let part_bytes = part_bytes_within(&parts, max);
         assert_eq!(read_all_solid_parts(&part_bytes), vec![7u8; 4096]);
@@ -723,7 +723,7 @@ mod tests {
 
     impl Write for FailAfter {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            if self.written + buf.len() > self.limit {
+            if self.limit < self.written + buf.len() {
                 return Err(io::Error::other("boom: exceeded byte budget"));
             }
             self.written += buf.len();
@@ -794,7 +794,7 @@ mod tests {
 
         let part_bytes = part_bytes_within(&parts, 200);
         assert_eq!(parts_written as usize, part_bytes.len());
-        assert!(parts_written >= 2);
+        assert!(2 <= parts_written);
         assert_eq!(read_all_solid_parts(&part_bytes), [b'x'; 300]);
     }
 }
