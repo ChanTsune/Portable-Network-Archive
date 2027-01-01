@@ -45,7 +45,7 @@ jobs:
           persist-credentials: false
       - name: Test in Solaris
         id: test
-        uses: vmactions/solaris-vm@1c166978f5a2c1f87f1c9d4d8dd85ae3d1eff6f7 # v1.4.2
+        uses: vmactions/solaris-vm@0789af046d9216799cc19b0e364ca8a2271ed532 # v1.4.3
         with:
           envs: "RUST_BACKTRACE PNA_TEST_REQUIRE"
           copyback: false
@@ -77,7 +77,7 @@ jobs:
           persist-credentials: false
       - name: Test in NetBSD
         id: test
-        uses: vmactions/NetBSD-vm@5957cf330aef2e6ddc63c604364c99ce2e02b91d # v1.5.3
+        uses: vmactions/NetBSD-vm@95591e4c694c9b657f0e8ecb0497b3b9043d6259 # v1.5.4
         with:
           envs: "RUST_BACKTRACE PNA_TEST_REQUIRE"
           copyback: false
@@ -126,7 +126,7 @@ jobs:
           persist-credentials: false
       - name: Test in FreeBSD
         id: test
-        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        uses: vmactions/freebsd-vm@6039daf7922cbb2e6f15e364505b13e777a06c45 # v1.6.2
         with:
           release: "${{ matrix.release }}"
           envs: "RUST_BACKTRACE PNA_TEST_REQUIRE PNA_TEST_FREEBSD_ACL_KIND"
@@ -221,7 +221,7 @@ jobs:
           persist-credentials: false
       - name: Test in OpenBSD
         id: test
-        uses: vmactions/OpenBSD-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3 # v1.4.9
+        uses: vmactions/OpenBSD-vm@e134fcc94e49365caeaf8934e490b79381d4b1b4 # v1.5.0
         with:
           envs: "RUST_BACKTRACE PNA_TEST_REQUIRE"
           copyback: false
@@ -250,7 +250,7 @@ jobs:
           persist-credentials: false
       - name: Test in DragonFly BSD
         id: test
-        uses: vmactions/dragonflybsd-vm@84881684c8771163f1dd37820a358aa3cd8bc2f2 # v1.3.5
+        uses: vmactions/dragonflybsd-vm@e9e83dd4b7e413e002ff2a651fa8061f292fb50e # v1.3.6
         with:
           envs: "RUST_BACKTRACE PNA_TEST_REQUIRE"
           copyback: false
@@ -350,7 +350,7 @@ jobs:
           persist-credentials: false
       - name: Test in OmniOS
         id: test
-        uses: vmactions/omnios-vm@aeee92416495d9685b2997d954f6b063ae5b832d # v1.3.8
+        uses: vmactions/omnios-vm@1995d6b3842e005f2cfde74b9c49d44139fc21cb # v1.3.9
         with:
           envs: "RUST_BACKTRACE PNA_TEST_REQUIRE"
           copyback: false
