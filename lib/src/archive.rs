@@ -75,6 +75,8 @@ pub struct Archive<T> {
     next_archive: bool,
     terminal_entry_error: bool,
     buf: Vec<RawChunk>,
+    #[cfg(feature = "unstable-async")]
+    pending_chunk: Option<crate::async_io::ChunkDecoder>,
 }
 
 impl<T> Archive<T> {
@@ -90,6 +92,8 @@ impl<T> Archive<T> {
             next_archive: false,
             terminal_entry_error: false,
             buf,
+            #[cfg(feature = "unstable-async")]
+            pending_chunk: None,
         }
     }
 
@@ -99,6 +103,13 @@ impl<T> Archive<T> {
     /// from [`Self::write_file`], [`Self::write_opaque`], and the solid stream
     /// opened by [`Self::write_solid_with`] into chunks with at most `size` data
     /// bytes.
+    ///
+    /// Resuming a cancelled asynchronous entry read applies the current limit
+    /// to the unfinished chunk. Completed chunks are not checked again.
+    /// If lowering the limit rejects a chunk that fit a previous limit during
+    /// that read, restoring a sufficient limit lets the read resume. If the
+    /// length exceeded every limit used for that chunk, the error discards
+    /// the partial entry and may leave the reader inside the chunk.
     ///
     /// Pre-built entries added with [`Self::add_entry`] retain their chunk sizes.
     /// Set those sizes with

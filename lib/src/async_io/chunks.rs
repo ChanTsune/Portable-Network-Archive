@@ -2,8 +2,8 @@ use crate::{Chunk, ChunkType, RawChunk};
 use futures_io::AsyncRead;
 use futures_util::{Stream, stream};
 use std::{
-    future::Future,
     io,
+    pin::Pin,
     task::{Poll, ready},
 };
 
@@ -27,27 +27,20 @@ use std::{
 /// `max_data_len`.
 #[inline]
 pub fn read_chunks<R: AsyncRead + Unpin>(
-    reader: R,
+    mut reader: R,
     max_data_len: u32,
 ) -> impl Stream<Item = io::Result<RawChunk<Vec<u8>>>> {
-    let mut reader = Some(reader);
-    let mut in_flight = None;
+    let mut pending = None;
     let mut done = false;
-
     stream::poll_fn(move |cx| {
-        if !done && let Some(mut reader) = reader.take() {
-            in_flight = Some(Box::pin(async move {
-                let result = crate::async_io::read_chunk(&mut reader, max_data_len).await;
-                (reader, result)
-            }));
-        }
-
-        let Some(future) = in_flight.as_mut() else {
+        if done {
             return Poll::Ready(None);
-        };
-        let (input, result) = ready!(future.as_mut().poll(cx));
-        in_flight = None;
-        reader = Some(input);
+        }
+        let result = ready!(super::ChunkDecoder::poll_read(
+            &mut pending,
+            max_data_len,
+            |buf| Pin::new(&mut reader).poll_read(cx, buf)
+        ));
         done = match &result {
             Ok(chunk) => chunk.ty() == ChunkType::AEND,
             Err(_) => true,
