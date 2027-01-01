@@ -240,21 +240,17 @@ impl ChunkType {
     /// ```
     #[inline]
     pub const fn private(ty: [u8; 4]) -> Result<Self, ChunkTypeError> {
-        // NOTE: use a while statement for const context.
-        let mut idx = 0;
-        while idx < ty.len() {
-            if !ty[idx].is_ascii_alphabetic() {
-                return Err(ChunkTypeError::NonAsciiAlphabetic);
-            }
-            idx += 1;
-        }
-        if !ty[1].is_ascii_lowercase() {
+        let ty = match Self::new(ty) {
+            Ok(ty) => ty,
+            Err(err) => return Err(err),
+        };
+        if !ty.is_private() {
             return Err(ChunkTypeError::NonPrivateChunkType);
         }
-        if !ty[2].is_ascii_uppercase() {
+        if ty.is_set_reserved() {
             return Err(ChunkTypeError::Reserved);
         }
-        Ok(Self(ty))
+        Ok(ty)
     }
 
     /// Creates a custom [`ChunkType`] without validation.
