@@ -49,7 +49,7 @@ fn concatenated_parts(base: &str) -> Vec<u8> {
         bytes.extend(part);
         parts += 1;
     }
-    assert!(parts > 1, "expected {base} to be split into several parts");
+    assert!(1 < parts, "expected {base} to be split into several parts");
     bytes
 }
 

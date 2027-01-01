@@ -138,7 +138,7 @@ mod tests {
 
     impl io::Read for ChunkedReader<'_> {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if self.pos >= self.data.len() {
+            if self.data.len() <= self.pos {
                 return Ok(0);
             }
             let remaining = &self.data[self.pos..];

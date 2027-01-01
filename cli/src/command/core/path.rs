@@ -221,13 +221,13 @@ fn strip_absolute_path_bsdtar(path: &str) -> (&str, bool) {
             }
 
             let bytes = rest.as_bytes();
-            if bytes.len() >= 4
+            if 4 <= bytes.len()
                 && bytes[1] == b'.'
                 && bytes[2] == b'.'
                 && is_path_separator(bytes[3] as char)
             {
                 rest = &rest[3..];
-            } else if bytes.len() >= 3 && bytes[1] == b'.' && is_path_separator(bytes[2] as char) {
+            } else if 3 <= bytes.len() && bytes[1] == b'.' && is_path_separator(bytes[2] as char) {
                 rest = &rest[2..];
             } else {
                 rest = &rest[1..];
@@ -247,7 +247,7 @@ fn strip_absolute_path_bsdtar(path: &str) -> (&str, bool) {
 #[inline]
 fn matches_windows_api_prefix(path: &str) -> bool {
     let bytes = path.as_bytes();
-    bytes.len() >= 4
+    4 <= bytes.len()
         && is_path_separator(bytes[0] as char)
         && is_path_separator(bytes[1] as char)
         && matches!(bytes[2], b'.' | b'?')
@@ -257,7 +257,7 @@ fn matches_windows_api_prefix(path: &str) -> bool {
 #[inline]
 fn matches_unc_api_prefix(path: &str) -> bool {
     let bytes = path.as_bytes();
-    bytes.len() >= 8
+    8 <= bytes.len()
         && matches_windows_api_prefix(path)
         && bytes[2] == b'?'
         && matches!(bytes[4], b'U' | b'u')
@@ -269,7 +269,7 @@ fn matches_unc_api_prefix(path: &str) -> bool {
 #[inline]
 fn is_drive_letter_prefix(path: &str) -> bool {
     let bytes = path.as_bytes();
-    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+    2 <= bytes.len() && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 #[inline]

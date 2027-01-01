@@ -945,14 +945,14 @@ impl SecuritySkips {
             if self.count == 1 { "entry" } else { "entries" },
         );
         for (i, sample) in self.samples.iter().enumerate() {
-            if i > 0 {
+            if 0 < i {
                 line.push_str(", ");
             }
             line.push('"');
             line.push_str(sample);
             line.push('"');
         }
-        if self.count > self.samples.len() {
+        if self.samples.len() < self.count {
             use std::fmt::Write;
             let _ = write!(line, ", and {} more", self.count - self.samples.len());
         }
@@ -1942,7 +1942,7 @@ where
         metadata.modified(),
         item.metadata().saturating_modified_time(),
     ) {
-        existing_modified >= entry_modified
+        entry_modified <= existing_modified
     } else {
         false
     }

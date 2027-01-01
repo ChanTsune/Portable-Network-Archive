@@ -31,7 +31,7 @@ fn chunk_list_long_shows_body() {
 
     // With --long, AHED chunk body contains 8 null bytes (archive header version)
     // The output should contain the chunk types and have body data
-    assert!(output.len() > 50, "Output should be longer with body data");
+    assert!(50 < output.len(), "Output should be longer with body data");
     // Verify AHED and AEND chunks are present
     assert!(
         output.array_windows::<4>().any(|w| w == b"AHED"),
@@ -107,7 +107,7 @@ fn chunk_list_long_short_form() {
         .clone();
 
     // Short form -l should produce same output as --long
-    assert!(output.len() > 50, "Output should be longer with body data");
+    assert!(50 < output.len(), "Output should be longer with body data");
     assert!(
         output.array_windows::<4>().any(|w| w == b"AHED"),
         "Output should contain AHED chunk"

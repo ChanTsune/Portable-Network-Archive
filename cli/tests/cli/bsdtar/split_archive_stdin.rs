@@ -41,7 +41,7 @@ fn split_archive_stream(name: &str, content: &[u8]) -> Vec<u8> {
         .unwrap();
     let parts = archive.finalize().unwrap().parts();
     assert!(
-        parts > 1,
+        1 < parts,
         "expected the archive to be split into several parts"
     );
     buf.0.borrow().clone()

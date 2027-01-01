@@ -69,7 +69,7 @@ fn update_with_older_ctime() {
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    assert!(file_to_skip_secs >= threshold_secs);
+    assert!(threshold_secs <= file_to_skip_secs);
 
     cli::Cli::try_parse_from([
         "pna",

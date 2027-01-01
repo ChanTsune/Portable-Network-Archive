@@ -1372,7 +1372,7 @@ fn nanos(bytes: &[u8]) -> io::Result<u32> {
             .try_into()
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
     );
-    if v >= 1_000_000_000 {
+    if 1_000_000_000 <= v {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid nanoseconds",

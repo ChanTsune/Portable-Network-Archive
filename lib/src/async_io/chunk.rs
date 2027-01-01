@@ -321,7 +321,7 @@ mod tests {
                 buf[..n].copy_from_slice(&this.header[this.pos..this.pos + n]);
                 this.pos += n;
                 Poll::Ready(Ok(n))
-            } else if this.trailer_left > 0 {
+            } else if 0 < this.trailer_left {
                 let n = buf.len().min(this.trailer_left);
                 buf[..n].fill(0);
                 this.trailer_left -= n;

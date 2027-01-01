@@ -446,7 +446,7 @@ pub(crate) fn create_split_solid_archive(dir: &str) -> Vec<Vec<u8>> {
     while let Ok(bytes) = fs::read(format!("{dir}/archive.part{}.pna", parts.len() + 1)) {
         parts.push(bytes);
     }
-    assert!(parts.len() > 1, "expected the archive to be split");
+    assert!(1 < parts.len(), "expected the archive to be split");
     parts
 }
 

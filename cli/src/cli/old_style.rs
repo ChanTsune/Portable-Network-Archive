@@ -137,7 +137,7 @@ fn split_w_option(arg: &OsStr) -> Option<(Option<&OsStr>, Option<&OsStr>)> {
             // ASCII byte `W` at `i`, a valid non-empty UTF-8 substring.
             let (leading, run_in) = unsafe {
                 (
-                    (i > 1).then(|| OsStr::from_encoded_bytes_unchecked(&bytes[..i])),
+                    (1 < i).then(|| OsStr::from_encoded_bytes_unchecked(&bytes[..i])),
                     (i + 1 < bytes.len())
                         .then(|| OsStr::from_encoded_bytes_unchecked(&bytes[i + 1..])),
                 )
@@ -502,7 +502,7 @@ mod tests {
         arg.get_action().takes_values()
             && arg
                 .get_num_args()
-                .is_none_or(|r: clap::builder::ValueRange| r.min_values() > 0)
+                .is_none_or(|r: clap::builder::ValueRange| 0 < r.min_values())
     }
 
     #[test]

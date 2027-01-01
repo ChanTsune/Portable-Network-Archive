@@ -52,19 +52,19 @@ const MAX_ARGON2_MEMORY_TIME_COST: u64 = 2 * 1024 * 1024;
 const MAX_PBKDF2_ROUNDS_FACTOR: u32 = 10;
 
 fn check_argon2_costs(time_cost: u32, memory_cost: u32, parallelism_cost: u32) -> io::Result<()> {
-    if memory_cost > MAX_ARGON2_MEMORY_COST {
+    if MAX_ARGON2_MEMORY_COST < memory_cost {
         return Err(invalid_data(format_args!(
             "argon2 memory cost {memory_cost} exceeds maximum {MAX_ARGON2_MEMORY_COST}"
         )));
     }
-    if parallelism_cost > MAX_ARGON2_PARALLELISM_COST {
+    if MAX_ARGON2_PARALLELISM_COST < parallelism_cost {
         return Err(invalid_data(format_args!(
             "argon2 parallelism cost {parallelism_cost} exceeds maximum {MAX_ARGON2_PARALLELISM_COST}"
         )));
     }
     let total_work = u64::from(time_cost)
         * (u64::from(memory_cost) + ARGON2_SEGMENT_WORK * u64::from(parallelism_cost));
-    if total_work > MAX_ARGON2_MEMORY_TIME_COST {
+    if MAX_ARGON2_MEMORY_TIME_COST < total_work {
         return Err(invalid_data(format_args!(
             "argon2 total work from time cost {time_cost}, memory cost {memory_cost} and parallelism cost {parallelism_cost} exceeds maximum {MAX_ARGON2_MEMORY_TIME_COST}"
         )));
@@ -74,7 +74,7 @@ fn check_argon2_costs(time_cost: u32, memory_cost: u32, parallelism_cost: u32) -
 
 fn check_pbkdf2_rounds(algorithm: pbkdf2::Algorithm, rounds: u32) -> io::Result<()> {
     let max_rounds = pbkdf2::Params::recommended_for(algorithm).rounds() * MAX_PBKDF2_ROUNDS_FACTOR;
-    if rounds > max_rounds {
+    if max_rounds < rounds {
         return Err(invalid_data(format_args!(
             "pbkdf2 rounds {rounds} exceed maximum {max_rounds}"
         )));

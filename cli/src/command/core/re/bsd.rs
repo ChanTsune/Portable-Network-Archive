@@ -204,7 +204,7 @@ fn apply_substitutions<'a>(
             print_match |= rule.print;
 
             // bsdtar advances by rm_eo even for an empty match after a nonempty prefix.
-            if end > 0 {
+            if 0 < end {
                 pos += end;
             } else if !is_end {
                 // Zero-length match: copy one character and advance
@@ -408,7 +408,6 @@ mod tests {
 
     #[test]
     fn global_dollar_anchor() {
-        // $ matches at end of remaining; zero-length match at m.end() > 0
         assert_eq!(
             rules(&["/$/<END>/g"]).apply("ab", false, false),
             "ab<END><END>"

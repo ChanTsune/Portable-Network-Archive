@@ -1182,7 +1182,7 @@ mod tests {
 
         let fdat_count = count_chunks(&file, ChunkType::FDAT);
         assert!(
-            fdat_count >= 4,
+            4 <= fdat_count,
             "26 bytes with max_chunk_size=8 should produce at least 4 FDAT chunks, got {fdat_count}"
         );
 
@@ -1223,7 +1223,7 @@ mod tests {
         // Outer SDAT chunks should be split by max_chunk_size
         let sdat_count = count_chunks(&file, ChunkType::SDAT);
         assert!(
-            sdat_count >= 2,
+            2 <= sdat_count,
             "outer SDAT should be split with max_chunk_size=8, got {sdat_count}"
         );
 
@@ -1297,7 +1297,7 @@ mod tests {
 
         let fdat_count = count_chunks(&file, ChunkType::FDAT);
         assert!(
-            fdat_count >= 4,
+            4 <= fdat_count,
             "max_chunk_size should be preserved across split, got {fdat_count} FDAT chunks"
         );
 
@@ -1402,7 +1402,7 @@ mod tests {
             )
             .expect("failed to write");
         assert!(
-            flushes.get() > 0,
+            0 < flushes.get(),
             "write_stream_entry should flush the inner writer"
         );
     }
@@ -1434,7 +1434,7 @@ mod tests {
         let flushes_before_finalize = flushes.get();
         archive.finalize().expect("failed to finalize");
         assert!(
-            flushes.get() > flushes_before_finalize,
+            flushes_before_finalize < flushes.get(),
             "SolidArchive::finalize should flush the inner writer"
         );
     }

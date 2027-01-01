@@ -43,7 +43,7 @@ fn build_large_archive(content_size: usize) -> Vec<u8> {
     let mut builder = FileEntryBuilder::new("big.bin".into()).unwrap();
     let chunk = vec![0u8; 4096];
     let mut remaining = content_size;
-    while remaining > 0 {
+    while 0 < remaining {
         let to_write = chunk.len().min(remaining);
         builder.write_all(&chunk[..to_write]).unwrap();
         remaining -= to_write;
@@ -98,7 +98,7 @@ fn bsdtar_extract_with_to_stdout_handles_broken_pipe() {
         let mut buf = [0u8; 16];
         let n = stdout.read(&mut buf).expect("failed to read from stdout");
         assert!(
-            n > 0,
+            0 < n,
             "expected to read some data from stdout before closing"
         );
     }

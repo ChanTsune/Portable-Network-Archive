@@ -38,7 +38,7 @@ impl<const MAX: usize> BoundedBytes<MAX> {
     /// ```
     pub fn new(value: impl Into<Box<[u8]>>) -> Result<Self, LengthExceeded> {
         let inner: Box<[u8]> = value.into();
-        if inner.len() > MAX {
+        if MAX < inner.len() {
             Err(LengthExceeded::new(MAX, inner.len()))
         } else {
             Ok(Self(inner))

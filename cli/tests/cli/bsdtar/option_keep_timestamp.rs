@@ -367,7 +367,7 @@ fn assert_after_second(actual: SystemTime, expected_secs: u64, label: &str, case
         .unwrap()
         .as_secs();
     assert!(
-        actual > expected_secs,
+        expected_secs < actual,
         "{label} should be extraction time in {case}, got {actual} (archived {expected_secs})"
     );
 }

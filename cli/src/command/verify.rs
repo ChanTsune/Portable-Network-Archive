@@ -129,7 +129,7 @@ fn verify_archive(args: VerifyCommand) -> anyhow::Result<()> {
             anyhow::Error::new(err).context("archive structure is broken; verification aborted")
         );
     }
-    if report.failed > 0 {
+    if 0 < report.failed {
         anyhow::bail!(
             "verification failed: {} of {} entries are corrupted",
             report.failed,
@@ -202,7 +202,7 @@ fn read_through(entry: &NormalEntry, read_options: &ReadOptions) -> io::Result<u
 }
 
 fn print_summary(report: &VerifyReport) {
-    if report.skipped > 0 {
+    if 0 < report.skipped {
         println!(
             "{} entries skipped (encrypted; no password provided)",
             report.skipped

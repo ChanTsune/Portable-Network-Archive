@@ -72,7 +72,7 @@ mod tests {
         let after = SystemTime::now();
         match policy {
             MissingTimePolicy::Assume(t) => {
-                assert!(t >= before && t <= after);
+                assert!(before <= t && t <= after);
             }
             _ => panic!("expected Assume"),
         }

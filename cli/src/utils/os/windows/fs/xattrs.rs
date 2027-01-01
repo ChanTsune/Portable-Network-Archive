@@ -99,7 +99,7 @@ fn valid_name(name: &str) -> bool {
         && name.len() <= EA_NAME_MAX_LEN
         && name
             .bytes()
-            .all(|b| b.is_ascii() && b >= 0x20 && !b"\\/:*?\"<>|,+=[];".contains(&b))
+            .all(|b| b.is_ascii() && 0x20 <= b && !b"\\/:*?\"<>|,+=[];".contains(&b))
 }
 
 fn kernel_ea(name: &str) -> bool {
@@ -258,7 +258,7 @@ mod tests {
         let length = encode_eas(&[&a, &b], &mut buffer).unwrap();
         let offset = u32::from_le_bytes(buffer.0[..4].try_into().unwrap()) as usize;
         assert_eq!(offset % 4, 0);
-        assert!(offset >= EA_HEADER_LEN + a.name().len() + 1 + a.value().len());
+        assert!(EA_HEADER_LEN + a.name().len() + 1 + a.value().len() <= offset);
         let mut first = buffer.0[..offset].to_vec();
         first[..4].fill(0);
         assert_eq!(decode_ea(&first).unwrap(), a);

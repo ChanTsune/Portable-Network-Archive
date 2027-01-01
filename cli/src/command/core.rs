@@ -462,7 +462,7 @@ pub(crate) fn validate_no_duplicate_stdin(sources: &[ItemSource]) -> anyhow::Res
         .iter()
         .filter(|s| matches!(s, ItemSource::Archive(ArchiveSource::Stdin)))
         .count();
-    if stdin_count > 1 {
+    if 1 < stdin_count {
         anyhow::bail!("stdin (@- or @) can only be specified once as an archive source");
     }
     Ok(())

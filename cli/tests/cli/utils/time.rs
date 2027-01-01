@@ -48,7 +48,7 @@ pub fn birth_time_recorded(path: &str) -> bool {
     fs::metadata(path)
         .unwrap()
         .created()
-        .is_ok_and(|born| born > SystemTime::UNIX_EPOCH)
+        .is_ok_and(|born| SystemTime::UNIX_EPOCH < born)
 }
 
 /// Birth time cannot be set, only observed, and it is fixed at creation, so
@@ -69,11 +69,11 @@ pub fn create_file_born_after(path: &str, content: &str, baseline: SystemTime) -
         let attempt_path = format!("{path}.attempt{attempt}");
         fs::write(&attempt_path, content).unwrap();
         let born = birth_time(&attempt_path);
-        if born > baseline {
+        if baseline < born {
             fs::rename(&attempt_path, path).unwrap();
             let renamed = birth_time(path);
             assert!(
-                renamed > baseline,
+                baseline < renamed,
                 "{path}: renaming onto an existing name reverted the birth time to {renamed:?}"
             );
             return renamed;

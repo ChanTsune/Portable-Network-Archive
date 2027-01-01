@@ -175,7 +175,7 @@ where
         limit: usize,
     ) -> io::Result<()> {
         let grown = filled + (limit - filled).min(SEGMENT_READ_STEP);
-        if grown > buf.capacity() {
+        if buf.capacity() < grown {
             let doubled = buf.capacity().saturating_mul(2);
             let target_capacity = limit.min(doubled.max(grown));
             buf.try_reserve_exact(target_capacity - buf.len())
@@ -297,12 +297,12 @@ where
         if buf.is_empty() {
             return Ok(0);
         }
-        if self.pos >= self.plain.len() {
+        if self.plain.len() <= self.pos {
             if self.done {
                 return Ok(0);
             }
             self.refill()?;
-            if self.pos >= self.plain.len() {
+            if self.plain.len() <= self.pos {
                 return Ok(0);
             }
         }
@@ -504,11 +504,11 @@ mod tests {
 
     impl Read for StallReader {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if self.index >= self.segments.len() || buf.is_empty() {
+            if self.segments.len() <= self.index || buf.is_empty() {
                 return Ok(0);
             }
             let current = &self.segments[self.index];
-            if self.pos >= current.len() {
+            if current.len() <= self.pos {
                 self.index += 1;
                 self.pos = 0;
                 return Ok(0);

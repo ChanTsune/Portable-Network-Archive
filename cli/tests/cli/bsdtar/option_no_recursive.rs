@@ -207,7 +207,7 @@ fn bsdtar_list_recursive_vs_no_recursive() {
         .count();
 
     assert!(
-        recursive_line_count > no_recursive_line_count,
+        no_recursive_line_count < recursive_line_count,
         "recursive should match more entries than no-recursive"
     );
     assert_eq!(
