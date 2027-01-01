@@ -186,7 +186,7 @@ pub(crate) mod tests {
         I: IntoIterator<Item = u8>,
     {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if self.pos >= self.data.len() {
+            if self.data.len() <= self.pos {
                 return Ok(0);
             }
             let requested = self.next_chunk_len(buf.len());

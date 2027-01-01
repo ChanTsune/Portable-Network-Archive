@@ -266,7 +266,7 @@ mod tests {
                 buf[..n].copy_from_slice(&self.header[self.pos..self.pos + n]);
                 self.pos += n;
                 Ok(n)
-            } else if self.trailer_left > 0 {
+            } else if 0 < self.trailer_left {
                 let n = buf.len().min(self.trailer_left);
                 buf[..n].fill(0);
                 self.trailer_left -= n;

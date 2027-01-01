@@ -95,7 +95,7 @@ mod private {
 
         pub(crate) fn insert(&self, phsf: &str, key: Output) {
             let mut map = self.lock();
-            if map.len() >= KEY_CACHE_CAP {
+            if KEY_CACHE_CAP <= map.len() {
                 map.clear();
             }
             map.insert(phsf.into(), key);
@@ -244,8 +244,8 @@ mod private {
 /// Compression method.
 ///
 /// Values without an associated constant are either reserved for future
-/// PNA specification (raw value < 128) or application-specific private
-/// values (raw value >= 128).
+/// PNA specification (below 128) or application-specific private values
+/// (128 and above).
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Compression(u8);
 
@@ -280,7 +280,7 @@ impl Compression {
     /// otherwise `None`.
     #[inline]
     pub const fn new_private(value: u8) -> Option<Self> {
-        if value >= 128 {
+        if 128 <= value {
             Some(Self(value))
         } else {
             None
@@ -294,11 +294,10 @@ impl Compression {
         !matches!(self.0, 0..=2 | 4) && self.0 < 128
     }
 
-    /// Returns `true` if this is an application-specific private value
-    /// (raw value >= 128).
+    /// Returns `true` if this is an application-specific private value.
     #[inline]
     pub const fn is_private(self) -> bool {
-        self.0 >= 128
+        128 <= self.0
     }
 }
 
@@ -462,8 +461,8 @@ impl<T: AsRef<[u8]>> From<T> for Password {
 /// Encryption algorithm.
 ///
 /// Values without an associated constant are either reserved for future
-/// PNA specification (raw value < 128) or application-specific private
-/// values (raw value >= 128).
+/// PNA specification (below 128) or application-specific private values
+/// (128 and above).
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Encryption(u8);
 
@@ -496,7 +495,7 @@ impl Encryption {
     /// otherwise `None`.
     #[inline]
     pub const fn new_private(value: u8) -> Option<Self> {
-        if value >= 128 {
+        if 128 <= value {
             Some(Self(value))
         } else {
             None
@@ -510,11 +509,10 @@ impl Encryption {
         !matches!(self.0, 0..=2) && self.0 < 128
     }
 
-    /// Returns `true` if this is an application-specific private value
-    /// (raw value >= 128).
+    /// Returns `true` if this is an application-specific private value.
     #[inline]
     pub const fn is_private(self) -> bool {
-        self.0 >= 128
+        128 <= self.0
     }
 }
 
@@ -546,8 +544,8 @@ impl TryFrom<u8> for Encryption {
 /// Cipher mode of encryption algorithm.
 ///
 /// Values without an associated constant are either reserved for future
-/// PNA specification (raw value < 128) or application-specific private
-/// values (raw value >= 128).
+/// PNA specification (below 128) or application-specific private values
+/// (128 and above).
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct CipherMode(u8);
 
@@ -582,7 +580,7 @@ impl CipherMode {
     /// otherwise `None`.
     #[inline]
     pub const fn new_private(value: u8) -> Option<Self> {
-        if value >= 128 {
+        if 128 <= value {
             Some(Self(value))
         } else {
             None
@@ -596,11 +594,10 @@ impl CipherMode {
         !matches!(self.0, 0..=2) && self.0 < 128
     }
 
-    /// Returns `true` if this is an application-specific private value
-    /// (raw value >= 128).
+    /// Returns `true` if this is an application-specific private value.
     #[inline]
     pub const fn is_private(self) -> bool {
-        self.0 >= 128
+        128 <= self.0
     }
 
     /// Returns `true` if an entry's header can be rewritten without making its
@@ -760,8 +757,8 @@ impl HashAlgorithm {
 /// Each value determines how the entry's data should be interpreted
 /// and how the entry should be extracted to the filesystem. Values
 /// without an associated constant are either reserved for future PNA
-/// specification (raw value < 128) or application-specific private
-/// values (raw value >= 128).
+/// specification (below 128) or application-specific private values
+/// (128 and above).
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct DataKind(u8);
 
@@ -796,7 +793,7 @@ impl DataKind {
     /// otherwise `None`.
     #[inline]
     pub const fn new_private(value: u8) -> Option<Self> {
-        if value >= 128 {
+        if 128 <= value {
             Some(Self(value))
         } else {
             None
@@ -810,11 +807,10 @@ impl DataKind {
         !matches!(self.0, 0..=3) && self.0 < 128
     }
 
-    /// Returns `true` if this is an application-specific private value
-    /// (raw value >= 128).
+    /// Returns `true` if this is an application-specific private value.
     #[inline]
     pub const fn is_private(self) -> bool {
-        self.0 >= 128
+        128 <= self.0
     }
 }
 

@@ -384,7 +384,7 @@ fn extract_symlink_with_partial_timestamps() {
         let link_atime = link_meta.accessed().unwrap();
         let epoch_1970 = SystemTime::UNIX_EPOCH + StdDuration::from_secs(86400);
         assert!(
-            link_atime > epoch_1970,
+            epoch_1970 < link_atime,
             "atime should not be clobbered to Unix epoch when absent from archive"
         );
     }

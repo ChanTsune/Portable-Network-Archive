@@ -38,7 +38,7 @@ impl<const MAX: usize> BoundedString<MAX> {
     /// ```
     pub fn new(value: impl Into<Box<str>>) -> Result<Self, LengthExceeded> {
         let inner: Box<str> = value.into();
-        if inner.len() > MAX {
+        if MAX < inner.len() {
             Err(LengthExceeded::new(MAX, inner.len()))
         } else {
             Ok(Self(inner))

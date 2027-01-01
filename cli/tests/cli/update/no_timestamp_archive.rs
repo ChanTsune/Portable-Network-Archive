@@ -364,7 +364,7 @@ fn update_timestamped_archive_loses_mtime_with_no_keep_timestamp() {
     })
     .unwrap();
     assert!(
-        text_txt_mtimes.len() >= 2,
+        2 <= text_txt_mtimes.len(),
         "text.txt should have an original copy plus an appended copy under append-only update"
     );
     assert_eq!(

@@ -28,7 +28,7 @@ fn mutate_fdat(archive: &mut [u8], chunk_index: usize, offset: usize, value: u8)
     let mut fdat = Vec::new();
     let mut pos = SIGNATURE_LEN;
     for _ in 0..MAX_CHUNKS {
-        if pos + CHUNK_OVERHEAD > archive.len() {
+        if archive.len() < pos + CHUNK_OVERHEAD {
             break;
         }
         let length = u32::from_be_bytes(archive[pos..pos + 4].try_into().unwrap()) as usize;
@@ -37,10 +37,10 @@ fn mutate_fdat(archive: &mut [u8], chunk_index: usize, offset: usize, value: u8)
         let Some(crc_at) = body.checked_add(length) else {
             break;
         };
-        if crc_at + 4 > archive.len() {
+        if archive.len() < crc_at + 4 {
             break;
         }
-        if &archive[ty..body] == b"FDAT" && length > 0 {
+        if &archive[ty..body] == b"FDAT" && 0 < length {
             fdat.push((ty, body, length, crc_at));
         }
         pos = crc_at + 4;

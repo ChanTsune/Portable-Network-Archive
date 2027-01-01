@@ -78,7 +78,7 @@ fn resolve_civil(dt: JiffDateTime, zone: jiff::tz::TimeZone) -> (i64, u32) {
         .or_else(|_| dt.to_zoned_datetime(jiff::tz::TimeZone::UTC))
         .map(|zoned| zoned.timestamp())
         .unwrap_or_else(|_| {
-            if dt.year() >= 0 {
+            if 0 <= dt.year() {
                 jiff::Timestamp::MAX
             } else {
                 jiff::Timestamp::MIN
@@ -95,7 +95,7 @@ fn epoch_to_system_time(seconds: i64, nanoseconds: u32) -> Option<SystemTime> {
     // `unsigned_abs` handles `i64::MIN` without panicking.
     let abs_secs = std::time::Duration::from_secs(seconds.unsigned_abs());
     let subsec = std::time::Duration::from_nanos(nanoseconds as u64);
-    let floor = if seconds >= 0 {
+    let floor = if 0 <= seconds {
         UNIX_EPOCH.checked_add(abs_secs)?
     } else {
         UNIX_EPOCH.checked_sub(abs_secs)?
@@ -114,11 +114,11 @@ impl Display for DateTime {
             Self::Zoned(zoned) => Display::fmt(zoned, f),
             Self::Date(date) => Display::fmt(date, f),
             Self::Epoch(seconds, nanos) => {
-                if *seconds < 0 && *nanos > 0 {
-                    // Reverse the timespec encoding: `(secs<0, nanos>0)`
-                    // represents algebraic `-((|secs|-1).(1e9-nanos))`. The
-                    // `|secs|-1 == 0` case prints `-0.<frac>` so the sign is
-                    // not lost when the magnitude is sub-second.
+                if *seconds < 0 && 0 < *nanos {
+                    // Reverse the timespec encoding to the algebraic value
+                    // `-((|secs|-1).(1e9-nanos))`. The `|secs|-1 == 0` case
+                    // prints `-0.<frac>` so the sign is not lost when the
+                    // magnitude is sub-second.
                     let display_nanos = 1_000_000_000 - nanos;
                     let display_secs_abs = seconds.unsigned_abs() - 1;
                     write!(f, "@-{display_secs_abs}.{display_nanos:09}")
@@ -257,7 +257,7 @@ mod tests {
         let positive_dt = "2024-03-20T12:34:56Z";
         let datetime = DateTime::from_str(positive_dt).unwrap();
         let system_time = datetime.to_system_time();
-        assert!(system_time > UNIX_EPOCH);
+        assert!(UNIX_EPOCH < system_time);
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -366,7 +366,7 @@ mod tests {
         let naive = JiffDate::new(2024, 4, 1).unwrap().at(12, 0, 0, 0);
         let datetime = DateTime::Naive(naive);
         let system_time = datetime.to_system_time();
-        assert!(system_time > UNIX_EPOCH);
+        assert!(UNIX_EPOCH < system_time);
     }
 
     #[test]
@@ -423,14 +423,14 @@ mod tests {
         let date = JiffDate::new(2024, 4, 1).unwrap();
         let datetime = DateTime::Date(date);
         let system_time = datetime.to_system_time();
-        assert!(system_time > UNIX_EPOCH);
+        assert!(UNIX_EPOCH < system_time);
     }
 
     #[test]
     fn test_to_system_time_epoch() {
         let datetime = DateTime::Epoch(1234567890, 0);
         let system_time = datetime.to_system_time();
-        assert!(system_time > UNIX_EPOCH);
+        assert!(UNIX_EPOCH < system_time);
     }
 
     #[test]
@@ -485,6 +485,6 @@ mod tests {
         // Within jiff's civil DateTime range, the parse succeeds and the
         // resulting SystemTime is far past UNIX_EPOCH in any time zone.
         let dt = DateTime::from_str("9999-12-30").unwrap();
-        assert!(dt.to_system_time() > UNIX_EPOCH);
+        assert!(UNIX_EPOCH < dt.to_system_time());
     }
 }

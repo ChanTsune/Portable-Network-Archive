@@ -121,7 +121,7 @@ fn split_archive_first_chunk_exceeds_remaining() {
         part_count += 1;
     }
     assert!(
-        part_count > 1,
+        1 < part_count,
         "Expected multiple split parts, got {}",
         part_count
     );

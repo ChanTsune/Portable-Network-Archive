@@ -112,7 +112,7 @@ fn create_preserves_walkdir_order() {
     // walkdir traverses depth-first, so directory entries come before their contents
     // Exact order depends on walkdir implementation, but should be consistent
     assert!(
-        entry_names.len() >= 4,
+        4 <= entry_names.len(),
         "Should have at least 4 file entries"
     );
 

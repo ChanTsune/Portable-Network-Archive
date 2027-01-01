@@ -63,5 +63,5 @@ fn migrate_output_with_overwrite_replaces() {
     );
     let mut count = 0usize;
     archive::for_each_entry("migrate_overwrite_ok/out.pna", |_| count += 1).unwrap();
-    assert!(count > 0, "migrated archive should contain entries");
+    assert!(0 < count, "migrated archive should contain entries");
 }

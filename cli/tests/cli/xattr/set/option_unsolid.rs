@@ -134,7 +134,7 @@ fn xattr_set_unsolid_multiple_entries() {
         }
     })
     .unwrap();
-    assert!(entry_count > 1, "archive should contain multiple entries");
+    assert!(1 < entry_count, "archive should contain multiple entries");
 
     // Verify all entries are now non-solid
     let mut archive = pna::Archive::open("xattr_unsolid_multi/archive.pna").unwrap();

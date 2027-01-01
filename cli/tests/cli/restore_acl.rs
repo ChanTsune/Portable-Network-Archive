@@ -162,7 +162,7 @@ fn assert_generic_current_platform_acl_dump(output: &str, entry: &str, platform:
     );
     let lines = output.trim_end_matches('\n').lines().collect::<Vec<_>>();
     assert!(
-        lines.len() >= 4,
+        4 <= lines.len(),
         "round-tripped ACL dump should include file, owner, group, and platform headers:\n{output}"
     );
     assert_eq!(lines[0], format!("# file: {entry}"));

@@ -317,7 +317,7 @@ pub fn corrupt_first_chunk(
         for chunk in pna::bytes::read_chunks(rest, u32::MAX) {
             let chunk = chunk?;
             let data_len = chunk.data().len();
-            if chunk.ty() == target && data_len > 0 {
+            if chunk.ty() == target && 0 < data_len {
                 let data_start = chunk_start + mem::size_of::<u32>() + target.len();
                 target_data = Some((data_start, data_len));
                 break;

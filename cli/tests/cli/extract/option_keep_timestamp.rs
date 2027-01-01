@@ -369,7 +369,7 @@ fn assert_not_stored(actual: SystemTime, archived: Duration, label: &str) {
         .as_secs();
     let archived = archived.as_secs();
     assert!(
-        actual > archived,
+        archived < actual,
         "{label}: expected extraction time, got {actual} (archived {archived})"
     );
 }

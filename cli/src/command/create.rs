@@ -434,7 +434,7 @@ fn create_archive(args: CreateCommand) -> anyhow::Result<()> {
         .transpose()?;
     if let Some(size) = max_file_size {
         ensure!(
-            size >= MIN_SPLIT_PART_BYTES,
+            MIN_SPLIT_PART_BYTES <= size,
             "The value for --split must be at least {MIN_SPLIT_PART_BYTES} bytes ({}).",
             ByteSize::b(MIN_SPLIT_PART_BYTES as u64)
         );

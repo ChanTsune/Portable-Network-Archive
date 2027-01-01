@@ -201,7 +201,7 @@ mod tests {
     fn duration_to_system_time_far_future_does_not_panic() {
         let _ = duration_to_system_time(Duration::MAX);
         let s = saturating_duration_to_system_time(Duration::MAX);
-        assert!(s >= SystemTime::UNIX_EPOCH);
+        assert!(SystemTime::UNIX_EPOCH <= s);
     }
 
     #[cfg(not(target_family = "wasm"))]
