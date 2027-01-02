@@ -130,7 +130,7 @@ pub(crate) fn pbkdf2_with_salt(
     let raw = pwhash
         .hash
         .ok_or_else(|| io::Error::other("pbkdf2 returned no hash"))?;
-    Ok((Output::new(raw.as_ref()).map_err(invalid_data)?, phc_string))
+    Ok((raw, phc_string))
 }
 
 #[inline]
@@ -174,7 +174,7 @@ pub(crate) fn derive_password_hash(
     } else if alg == pbkdf2::Algorithm::PBKDF2_SHA256_ID
         || alg == pbkdf2::Algorithm::PBKDF2_SHA512_ID
     {
-        derive_pbkdf2(phsf, password, limits)
+        derive_pbkdf2(pwhash, password, limits)
     } else {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -183,8 +183,11 @@ pub(crate) fn derive_password_hash(
     }
 }
 
-fn derive_pbkdf2(phsf: &str, password: &[u8], limits: KdfCostLimits) -> io::Result<Output> {
-    let pwhash = PasswordHash::new(phsf).map_err(invalid_data)?;
+fn derive_pbkdf2(
+    pwhash: PasswordHash,
+    password: &[u8],
+    limits: KdfCostLimits,
+) -> io::Result<Output> {
     let algorithm = pbkdf2::Algorithm::try_from(pwhash.algorithm.as_str()).map_err(invalid_data)?;
     let salt = pwhash
         .salt
@@ -202,10 +205,9 @@ fn derive_pbkdf2(phsf: &str, password: &[u8], limits: KdfCostLimits) -> io::Resu
             params,
         )
         .map_err(invalid_data)?;
-    let raw = derived
+    derived
         .hash
-        .ok_or_else(|| io::Error::other("pbkdf2 returned no hash"))?;
-    Output::new(raw.as_ref()).map_err(invalid_data)
+        .ok_or_else(|| io::Error::other("pbkdf2 returned no hash"))
 }
 
 #[cfg(test)]
