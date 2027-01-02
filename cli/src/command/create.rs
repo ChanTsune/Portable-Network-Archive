@@ -1,7 +1,7 @@
 use crate::{
     cli::{
-        ArchiveFileArgs, CipherAlgorithmArgs, CompressionAlgorithmArgs, DateTime, FileOperands,
-        HashAlgorithmArgs, MissingTimePolicy, PasswordArgs,
+        CipherAlgorithmArgs, CompressionAlgorithmArgs, DateTime, FileOperands, HashAlgorithmArgs,
+        MissingTimePolicy, PasswordArgs,
     },
     command::{
         Command, ask_password,
@@ -82,11 +82,17 @@ pub(crate) struct CreateCommand {
         help = "Do not recursively add directories to the archives. This is the inverse option of --recursive"
     )]
     no_recursive: (),
-    #[arg(long, conflicts_with = "no_overwrite", help = "Overwrite file")]
+    #[arg(
+        long,
+        requires = "file",
+        conflicts_with = "no_overwrite",
+        help = "Overwrite file"
+    )]
     overwrite: bool,
     #[arg(
         long,
         action = ArgAction::SetTrue,
+        requires = "file",
         help = "Do not overwrite files. This is the inverse option of --overwrite"
     )]
     no_overwrite: (),
@@ -176,6 +182,7 @@ pub(crate) struct CreateCommand {
     #[arg(
         long,
         value_name = "size",
+        requires = "file",
         help = "Splits archive by given size in bytes (minimum 64B)"
     )]
     pub(crate) split: Option<Option<ByteSize>>,
@@ -407,8 +414,14 @@ pub(crate) struct CreateCommand {
     pub(crate) hash: HashAlgorithmArgs,
     #[command(flatten)]
     pub(crate) password: PasswordArgs,
-    #[command(flatten)]
-    pub(crate) archive: ArchiveFileArgs,
+    #[arg(
+        short = 'f',
+        long = "file",
+        value_name = "ARCHIVE",
+        help = "Archive file path (defaults to standard output)",
+        value_hint = ValueHint::FilePath
+    )]
+    file: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) files: FileOperands,
 }
@@ -424,7 +437,7 @@ impl Command for CreateCommand {
 fn create_archive(args: CreateCommand) -> anyhow::Result<()> {
     let password = ask_password(args.password)?;
     let start = Instant::now();
-    let archive = &args.archive.file;
+    let archive = args.file.as_deref();
     let max_file_size = args
         .split
         .map(|opt| {
@@ -439,10 +452,14 @@ fn create_archive(args: CreateCommand) -> anyhow::Result<()> {
             ByteSize::b(MIN_SPLIT_PART_BYTES as u64)
         );
     }
-    if !args.overwrite && archive.exists() {
-        anyhow::bail!("{} already exists", archive.display());
+    if let Some(archive) = archive {
+        if !args.overwrite && archive.exists() {
+            anyhow::bail!("{} already exists", archive.display());
+        }
+        log::info!("Create an archive: {}", archive.display());
+    } else {
+        log::info!("Create an archive: standard output");
     }
-    log::info!("Create an archive: {}", archive.display());
     let mut files = args.files.files;
     if args.files_from_stdin {
         files.extend(read_paths_stdin(args.null)?);
@@ -491,7 +508,7 @@ fn create_archive(args: CreateCommand) -> anyhow::Result<()> {
         .map(CollectedItem::Filesystem)
         .collect::<Vec<_>>();
 
-    if let Some(parent) = archive.parent() {
+    if let Some(parent) = archive.and_then(Path::parent) {
         fs::create_dir_all(parent)?;
     }
     let (mode_strategy, owner_strategy) = PermissionStrategyResolver {
@@ -536,7 +553,7 @@ fn create_archive(args: CreateCommand) -> anyhow::Result<()> {
         solid: args.solid,
         pathname_editor,
     };
-    if let Some(size) = max_file_size {
+    if let (Some(archive), Some(size)) = (archive, max_file_size) {
         create_archive_with_split(
             archive,
             creation_context,
@@ -549,9 +566,21 @@ fn create_archive(args: CreateCommand) -> anyhow::Result<()> {
             KdfCostLimits::unbounded(),
             false,
         )?;
-    } else {
+    } else if let Some(archive) = archive {
         create_archive_file(
             || utils::fs::file_create(archive, args.overwrite),
+            creation_context,
+            target_items,
+            &filter,
+            &time_filters,
+            password,
+            KdfCostLimits::unbounded(),
+            false,
+            false,
+        )?;
+    } else {
+        create_archive_file(
+            || Ok(io::stdout().lock()),
             creation_context,
             target_items,
             &filter,
