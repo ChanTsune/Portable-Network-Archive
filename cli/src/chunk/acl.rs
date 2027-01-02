@@ -1,6 +1,6 @@
 use bitflags::bitflags;
 use itertools::Itertools;
-use pna::ChunkType;
+use pna::{ChunkType, RawChunk};
 use std::{
     collections::HashSet,
     error::Error,
@@ -381,6 +381,24 @@ impl TryFrom<&[u8]> for AceWithPlatform {
 pub struct Acl {
     pub(crate) platform: AcePlatform,
     pub(crate) entries: Vec<Ace>,
+}
+
+/// Rebuilds the `faCl`/`faCe` chunk sequence for each platform's entries.
+///
+/// This is the write-side counterpart of reading ACLs from extra chunks:
+/// one `faCl` chunk carrying the platform, followed by one `faCe` chunk
+/// per entry. A platform with no entries yields a lone `faCl` chunk.
+pub(crate) fn acl_chunks<'a>(
+    acls: impl IntoIterator<Item = (&'a AcePlatform, &'a [Ace])>,
+) -> Vec<RawChunk> {
+    let mut chunks = Vec::new();
+    for (platform, entries) in acls {
+        chunks.push(RawChunk::from_data(faCl, platform.to_bytes()));
+        for ace in entries {
+            chunks.push(RawChunk::from_data(faCe, ace.to_bytes()));
+        }
+    }
+    chunks
 }
 
 #[allow(dead_code)]
@@ -848,5 +866,28 @@ mod tests {
             };
             assert_eq!(Ace::from_str("d,inherited:u::allow:r,w,x"), Ok(ace));
         }
+    }
+
+    #[test]
+    fn acl_chunks_rebuilds_platform_and_entries() {
+        use pna::Chunk as _;
+        let ace = Ace {
+            flags: Flag::empty(),
+            owner_type: OwnerType::Owner,
+            allow: true,
+            permission: Permission::READ,
+        };
+        let chunks = acl_chunks([(&AcePlatform::Linux, [ace.clone(), ace].as_slice())]);
+        let types = chunks.iter().map(|c| c.ty()).collect::<Vec<_>>();
+        assert_eq!(types, [faCl, faCe, faCe]);
+        assert_eq!(chunks[0].data(), b"linux");
+    }
+
+    #[test]
+    fn acl_chunks_without_entries_yields_lone_platform_chunk() {
+        use pna::Chunk as _;
+        let chunks = acl_chunks([(&AcePlatform::Linux, [].as_slice())]);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].ty(), faCl);
     }
 }

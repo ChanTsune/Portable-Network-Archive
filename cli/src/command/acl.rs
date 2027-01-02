@@ -487,17 +487,13 @@ impl SetAclsStrategy<'_> {
                         .iter()
                         .filter(|it| it.ty() != crate::chunk::faCe && it.ty() != crate::chunk::faCl)
                         .cloned();
-                    let mut acl_chunks = Vec::new();
-                    for (platform, aces) in acls {
-                        acl_chunks.push(
-                            RawChunk::from_data(crate::chunk::faCl, platform.to_bytes()).into(),
-                        );
-                        for ace in aces {
-                            acl_chunks.push(
-                                RawChunk::from_data(crate::chunk::faCe, ace.to_bytes()).into(),
-                            );
-                        }
-                    }
+                    let acl_chunks = crate::chunk::acl_chunks(
+                        acls.iter()
+                            .map(|(platform, aces)| (platform, aces.as_slice())),
+                    )
+                    .into_iter()
+                    .map(RawChunk::from)
+                    .collect::<Vec<_>>();
                     let extra_chunks = acl_chunks
                         .into_iter()
                         .chain(extra_without_known)
@@ -563,13 +559,13 @@ where
         .cloned();
     let acls = entry.acl().unwrap_or_default();
     let acls = transform_acl(acls, platform, set, modify, remove);
-    let mut acl_chunks = Vec::new();
-    for (platform, aces) in acls {
-        acl_chunks.push(RawChunk::from_data(crate::chunk::faCl, platform.to_bytes()).into());
-        for ace in aces {
-            acl_chunks.push(RawChunk::from_data(crate::chunk::faCe, ace.to_bytes()).into());
-        }
-    }
+    let acl_chunks = crate::chunk::acl_chunks(
+        acls.iter()
+            .map(|(platform, aces)| (platform, aces.as_slice())),
+    )
+    .into_iter()
+    .map(RawChunk::from)
+    .collect::<Vec<_>>();
     let extra_chunks = acl_chunks
         .into_iter()
         .chain(extra_without_known)
