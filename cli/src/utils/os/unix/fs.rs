@@ -17,6 +17,66 @@ pub(crate) fn chmod(path: &Path, mode: u16) -> io::Result<()> {
     }
 }
 
+/// A file flag bit and the names that denote it. The first name is the one
+/// reported for the flag; the rest are aliases accepted when setting it.
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd"
+))]
+type FlagTable = &'static [(u32, &'static [&'static str])];
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd"
+))]
+fn flag_names(flags: u32, table: FlagTable) -> Vec<String> {
+    table
+        .iter()
+        .filter(|(bit, _)| 0 < flags & bit)
+        .map(|(_, names)| names[0].to_string())
+        .collect()
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd"
+))]
+fn flag_bits(flags: &[String], table: FlagTable) -> u32 {
+    flags.iter().fold(0, |bits, flag| {
+        bits | table
+            .iter()
+            .find(|(_, names)| names.contains(&flag.as_str()))
+            .map_or(0, |(bit, _)| *bit)
+    })
+}
+
+#[cfg(target_os = "macos")]
+const MACOS_FLAGS: FlagTable = &[
+    (libc::UF_NODUMP, &["nodump"]),
+    (libc::UF_IMMUTABLE, &["uchg"]),
+    (libc::UF_APPEND, &["uappnd"]),
+    (libc::UF_OPAQUE, &["opaque"]),
+    (libc::UF_HIDDEN, &["hidden"]),
+    (libc::SF_ARCHIVED, &["archived"]),
+    (libc::SF_IMMUTABLE, &["schg"]),
+    (libc::SF_APPEND, &["sappnd"]),
+];
+
 #[cfg(target_os = "macos")]
 pub(crate) fn get_flags(path: &Path, follow_links: bool) -> io::Result<Vec<String>> {
     use nix::sys::stat::{lstat, stat};
@@ -26,33 +86,7 @@ pub(crate) fn get_flags(path: &Path, follow_links: bool) -> io::Result<Vec<Strin
     } else {
         lstat(path)
     }?;
-    let flags = stat.st_flags;
-    let mut flag_names = Vec::new();
-    if flags & libc::UF_NODUMP != 0 {
-        flag_names.push("nodump".to_string());
-    }
-    if flags & libc::UF_IMMUTABLE != 0 {
-        flag_names.push("uchg".to_string());
-    }
-    if flags & libc::UF_APPEND != 0 {
-        flag_names.push("uappnd".to_string());
-    }
-    if flags & libc::UF_OPAQUE != 0 {
-        flag_names.push("opaque".to_string());
-    }
-    if flags & libc::UF_HIDDEN != 0 {
-        flag_names.push("hidden".to_string());
-    }
-    if flags & libc::SF_ARCHIVED != 0 {
-        flag_names.push("archived".to_string());
-    }
-    if flags & libc::SF_IMMUTABLE != 0 {
-        flag_names.push("schg".to_string());
-    }
-    if flags & libc::SF_APPEND != 0 {
-        flag_names.push("sappnd".to_string());
-    }
-    Ok(flag_names)
+    Ok(flag_names(stat.st_flags, MACOS_FLAGS))
 }
 
 /// Sets file flags on macOS.
@@ -66,20 +100,7 @@ pub(crate) fn get_flags(path: &Path, follow_links: bool) -> io::Result<Vec<Strin
 pub(crate) fn set_flags(path: &Path, flags: &[String]) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
-    let mut flag_bits = 0;
-    for flag in flags {
-        match flag.as_str() {
-            "nodump" => flag_bits |= libc::UF_NODUMP,
-            "uchg" => flag_bits |= libc::UF_IMMUTABLE,
-            "uappnd" => flag_bits |= libc::UF_APPEND,
-            "opaque" => flag_bits |= libc::UF_OPAQUE,
-            "hidden" => flag_bits |= libc::UF_HIDDEN,
-            "archived" => flag_bits |= libc::SF_ARCHIVED,
-            "schg" => flag_bits |= libc::SF_IMMUTABLE,
-            "sappnd" => flag_bits |= libc::SF_APPEND,
-            _ => {}
-        }
-    }
+    let flag_bits = flag_bits(flags, MACOS_FLAGS);
     unsafe extern "C" {
         fn lchflags(path: *const libc::c_char, flags: libc::c_uint) -> libc::c_int;
     }
@@ -187,8 +208,19 @@ mod linux_flags {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
+const LINUX_FLAGS: FlagTable = &[
+    (linux_flags::FS_NODUMP_FL as u32, &["nodump"]),
+    // Linux FS_IMMUTABLE_FL is equivalent to BSD SF_IMMUTABLE (system-level)
+    (linux_flags::FS_IMMUTABLE_FL as u32, &["schg", "simmutable"]),
+    // Linux FS_APPEND_FL is equivalent to BSD SF_APPEND (system-level)
+    (linux_flags::FS_APPEND_FL as u32, &["sappnd", "sappend"]),
+    (linux_flags::FS_NOATIME_FL as u32, &["noatime"]),
+    (linux_flags::FS_COMPR_FL as u32, &["compr", "compress"]),
+    (linux_flags::FS_NOCOW_FL as u32, &["nocow"]),
+];
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn get_flags(path: &Path, follow_links: bool) -> io::Result<Vec<String>> {
-    use linux_flags::*;
     use nix::fcntl::{OFlag, open};
     use nix::sys::stat::Mode;
     use std::os::fd::AsRawFd;
@@ -216,31 +248,8 @@ pub(crate) fn get_flags(path: &Path, follow_links: bool) -> io::Result<Vec<Strin
         Err(e) => return Err(e.into()),
     }
 
-    let mut flag_names = Vec::new();
-
     // Map Linux flags to libarchive-compatible names
-    if flags & FS_NODUMP_FL != 0 {
-        flag_names.push("nodump".to_string());
-    }
-    if flags & FS_IMMUTABLE_FL != 0 {
-        // Linux FS_IMMUTABLE_FL is equivalent to BSD SF_IMMUTABLE (system-level)
-        flag_names.push("schg".to_string());
-    }
-    if flags & FS_APPEND_FL != 0 {
-        // Linux FS_APPEND_FL is equivalent to BSD SF_APPEND (system-level)
-        flag_names.push("sappnd".to_string());
-    }
-    if flags & FS_NOATIME_FL != 0 {
-        flag_names.push("noatime".to_string());
-    }
-    if flags & FS_COMPR_FL != 0 {
-        flag_names.push("compr".to_string());
-    }
-    if flags & FS_NOCOW_FL != 0 {
-        flag_names.push("nocow".to_string());
-    }
-
-    Ok(flag_names)
+    Ok(flag_names(flags as u32, LINUX_FLAGS))
 }
 
 /// Sets file flags on Linux.
@@ -253,7 +262,6 @@ pub(crate) fn get_flags(path: &Path, follow_links: bool) -> io::Result<Vec<Strin
 /// See: https://github.com/libarchive/libarchive/blob/master/libarchive/archive_write_disk_posix.c
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn set_flags(path: &Path, flags: &[String]) -> io::Result<()> {
-    use linux_flags::*;
     use nix::fcntl::{OFlag, open};
     use nix::sys::stat::Mode;
     use std::os::fd::AsRawFd;
@@ -290,20 +298,9 @@ pub(crate) fn set_flags(path: &Path, flags: &[String]) -> io::Result<()> {
         Err(e) => return Err(e.into()),
     }
 
-    let mut new_flags = current_flags;
-    for flag in flags {
-        match flag.as_str() {
-            "nodump" => new_flags |= FS_NODUMP_FL,
-            // Accept both libarchive names and aliases
-            "schg" | "simmutable" => new_flags |= FS_IMMUTABLE_FL,
-            "sappnd" | "sappend" => new_flags |= FS_APPEND_FL,
-            "noatime" => new_flags |= FS_NOATIME_FL,
-            "compr" | "compress" => new_flags |= FS_COMPR_FL,
-            "nocow" => new_flags |= FS_NOCOW_FL,
-            // Ignore flags not supported on Linux (e.g., uchg, uappnd, opaque, hidden, archived)
-            _ => {}
-        }
-    }
+    // Flags not supported on Linux (e.g., uchg, uappnd, opaque, hidden, archived)
+    // have no table entry and are ignored.
+    let new_flags = current_flags | flag_bits(flags, LINUX_FLAGS) as libc::c_int;
 
     if new_flags != current_flags {
         unsafe { fs_ioc_setflags(fd.as_raw_fd(), &new_flags) }?;
@@ -320,6 +317,28 @@ pub(crate) fn set_flags(path: &Path, flags: &[String]) -> io::Result<()> {
     target_os = "netbsd",
     target_os = "openbsd"
 ))]
+// The `UF_*`/`SF_*` constants are `c_ulong` except on OpenBSD, where they
+// are `c_uint`; `st_flags` is `u32` on all of these systems.
+const BSD_FLAGS: FlagTable = &[
+    (libc::UF_NODUMP as u32, &["nodump"]),
+    (libc::UF_IMMUTABLE as u32, &["uchg", "uimmutable"]),
+    (libc::UF_APPEND as u32, &["uappnd", "uappend"]),
+    (libc::UF_OPAQUE as u32, &["opaque"]),
+    #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
+    (libc::UF_NOUNLINK as u32, &["uunlnk"]),
+    (libc::SF_ARCHIVED as u32, &["archived"]),
+    (libc::SF_IMMUTABLE as u32, &["schg", "simmutable"]),
+    (libc::SF_APPEND as u32, &["sappnd", "sappend"]),
+    #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
+    (libc::SF_NOUNLINK as u32, &["sunlnk"]),
+];
+
+#[cfg(any(
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd"
+))]
 pub(crate) fn get_flags(path: &Path, follow_links: bool) -> io::Result<Vec<String>> {
     use nix::sys::stat::{lstat, stat};
 
@@ -328,43 +347,7 @@ pub(crate) fn get_flags(path: &Path, follow_links: bool) -> io::Result<Vec<Strin
     } else {
         lstat(path)
     }?;
-    // `st_flags` is `u32` on all of these systems, while the `UF_*`/`SF_*`
-    // constants are `c_ulong` except on OpenBSD, where they are `c_uint`.
-    let flags = stat.st_flags;
-
-    let mut flag_names = Vec::new();
-
-    if flags & libc::UF_NODUMP as u32 != 0 {
-        flag_names.push("nodump".to_string());
-    }
-    if flags & libc::UF_IMMUTABLE as u32 != 0 {
-        flag_names.push("uchg".to_string());
-    }
-    if flags & libc::UF_APPEND as u32 != 0 {
-        flag_names.push("uappnd".to_string());
-    }
-    if flags & libc::UF_OPAQUE as u32 != 0 {
-        flag_names.push("opaque".to_string());
-    }
-    #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
-    if flags & libc::UF_NOUNLINK as u32 != 0 {
-        flag_names.push("uunlnk".to_string());
-    }
-    if flags & libc::SF_ARCHIVED as u32 != 0 {
-        flag_names.push("archived".to_string());
-    }
-    if flags & libc::SF_IMMUTABLE as u32 != 0 {
-        flag_names.push("schg".to_string());
-    }
-    if flags & libc::SF_APPEND as u32 != 0 {
-        flag_names.push("sappnd".to_string());
-    }
-    #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
-    if flags & libc::SF_NOUNLINK as u32 != 0 {
-        flag_names.push("sunlnk".to_string());
-    }
-
-    Ok(flag_names)
+    Ok(flag_names(stat.st_flags, BSD_FLAGS))
 }
 
 /// Sets file flags on BSD systems.
@@ -391,25 +374,9 @@ pub(crate) fn set_flags(path: &Path, flags: &[String]) -> io::Result<()> {
     }
 
     let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
-    let mut flag_bits: u32 = 0;
-
-    for flag in flags {
-        match flag.as_str() {
-            "nodump" => flag_bits |= libc::UF_NODUMP as u32,
-            "uchg" | "uimmutable" => flag_bits |= libc::UF_IMMUTABLE as u32,
-            "uappnd" | "uappend" => flag_bits |= libc::UF_APPEND as u32,
-            "opaque" => flag_bits |= libc::UF_OPAQUE as u32,
-            #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
-            "uunlnk" => flag_bits |= libc::UF_NOUNLINK as u32,
-            "archived" => flag_bits |= libc::SF_ARCHIVED as u32,
-            "schg" | "simmutable" => flag_bits |= libc::SF_IMMUTABLE as u32,
-            "sappnd" | "sappend" => flag_bits |= libc::SF_APPEND as u32,
-            #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
-            "sunlnk" => flag_bits |= libc::SF_NOUNLINK as u32,
-            // Ignore Linux-specific flags (noatime, compr, nocow)
-            _ => {}
-        }
-    }
+    // Linux-specific flags (noatime, compr, nocow) have no table entry
+    // and are ignored.
+    let flag_bits = flag_bits(flags, BSD_FLAGS);
 
     #[cfg(not(target_os = "openbsd"))]
     let result = unsafe { libc::lchflags(c_path.as_ptr(), flag_bits as _) };
@@ -427,4 +394,54 @@ pub(crate) fn set_flags(path: &Path, flags: &[String]) -> io::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(all(
+    test,
+    any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    )
+))]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "macos")]
+    const TABLE: FlagTable = MACOS_FLAGS;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const TABLE: FlagTable = LINUX_FLAGS;
+    #[cfg(any(
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    ))]
+    const TABLE: FlagTable = BSD_FLAGS;
+
+    #[test]
+    fn flag_table_round_trips_reported_names() {
+        let all_bits = TABLE.iter().fold(0, |bits, (bit, _)| bits | bit);
+        let names = flag_names(all_bits, TABLE);
+        let reported: Vec<String> = TABLE
+            .iter()
+            .map(|(_, names)| names[0].to_string())
+            .collect();
+        assert_eq!(names, reported);
+        assert_eq!(flag_bits(&names, TABLE), all_bits);
+    }
+
+    #[test]
+    fn flag_table_accepts_aliases() {
+        for (bit, names) in TABLE {
+            for name in *names {
+                assert_eq!(flag_bits(&[name.to_string()], TABLE), *bit, "{name}");
+            }
+        }
+        assert_eq!(flag_bits(&["unknown-flag".to_string()], TABLE), 0);
+    }
 }
