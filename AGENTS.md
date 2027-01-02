@@ -23,6 +23,7 @@
 - Rust edition 2024; MSRV 1.95; rustfmt defaults.
 - New deprecated APIs use `since = "TBD"`; release preparation replaces it with the release version.
 - Shell/Bats scripts use 2-space indentation (`.editorconfig`).
+- Omitting comments is the ideal; a comment is never required. Writing one is at most permitted, not recommended, and only when code alone cannot convey intent: genuinely complex logic, or a pitfall later readers would repeatedly hit. Do not restate the code or justify a rejected alternative unless that misunderstanding would recur.
 
 ## Testing
 
