@@ -100,14 +100,17 @@ impl EntryHeader {
     // AEAD stream-key derivation is specified over the received `FHED` Data
     // field and reads it back through this method.
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
+        let header = [
+            self.major,
+            self.minor,
+            self.data_kind.to_byte(),
+            self.compression.to_byte(),
+            self.encryption.to_byte(),
+            self.cipher_mode.to_byte(),
+        ];
         let name = self.name.as_bytes();
-        let mut data = Vec::with_capacity(6 + name.len());
-        data.push(self.major);
-        data.push(self.minor);
-        data.push(self.data_kind.to_byte());
-        data.push(self.compression.to_byte());
-        data.push(self.encryption.to_byte());
-        data.push(self.cipher_mode.to_byte());
+        let mut data = Vec::with_capacity(header.len() + name.len());
+        data.extend_from_slice(&header);
         data.extend_from_slice(name);
         data
     }
