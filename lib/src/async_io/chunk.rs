@@ -4,6 +4,8 @@ use futures_util::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use std::{
     io::{self, SeekFrom},
     mem,
+    pin::Pin,
+    task::{Poll, ready},
 };
 
 /// Reads and validates one PNA chunk from `reader` asynchronously.
@@ -31,29 +33,91 @@ pub async fn read_chunk<R: AsyncRead + Unpin + ?Sized>(
     reader: &mut R,
     max_data_len: u32,
 ) -> io::Result<RawChunk<Vec<u8>>> {
-    let mut length = [0u8; mem::size_of::<u32>()];
-    reader.read_exact(&mut length).await?;
-    let length = u32::from_be_bytes(length);
-    crate::format::check_chunk_length_limit(length, max_data_len)?;
-
-    let mut ty = [0u8; mem::size_of::<ChunkType>()];
-    reader.read_exact(&mut ty).await?;
-    let chunk_type = ChunkType::new(ty)?;
-
-    let mut data = try_zeroed_vec(length as usize)?;
-    reader.read_exact(&mut data).await?;
-
-    let mut crc = [0u8; mem::size_of::<u32>()];
-    reader.read_exact(&mut crc).await?;
-    let crc = u32::from_be_bytes(crc);
-    crate::format::validate_chunk_crc(&ty, &data, crc)?;
-
-    Ok(RawChunk {
-        length,
-        ty: chunk_type,
-        data,
-        crc,
+    let mut pending = None;
+    std::future::poll_fn(|cx| {
+        ChunkDecoder::poll_read(&mut pending, max_data_len, |buf| {
+            Pin::new(&mut *reader).poll_read(cx, buf)
+        })
     })
+    .await
+}
+
+/// Progress within one chunk. The type and CRC use the same four-byte buffer.
+#[derive(Default)]
+pub(crate) struct ChunkDecoder {
+    length: [u8; 4],
+    word: [u8; 4],
+    ty: Option<ChunkType>,
+    data: Vec<u8>,
+    consumed: u64,
+    largest_limit: u32,
+}
+
+impl ChunkDecoder {
+    pub(crate) fn consumed(&self) -> u64 {
+        self.consumed
+    }
+
+    pub(crate) fn poll_read(
+        pending: &mut Option<Self>,
+        limit: u32,
+        read: impl FnMut(&mut [u8]) -> Poll<io::Result<usize>>,
+    ) -> Poll<io::Result<RawChunk>> {
+        let decoder = pending.get_or_insert_default();
+        decoder.largest_limit = decoder.largest_limit.max(limit);
+        let result = ready!(decoder.poll_fields(limit, read));
+        // A reduced limit can block a suspended chunk even across several short
+        // reads of its length. Ordinary decoding errors discard the chunk.
+        let length = u32::from_be_bytes(decoder.length);
+        let blocked = decoder.consumed >= 4 && length > limit && length <= decoder.largest_limit;
+        if !blocked {
+            *pending = None;
+        }
+        Poll::Ready(result)
+    }
+
+    fn poll_fields(
+        &mut self,
+        limit: u32,
+        mut read: impl FnMut(&mut [u8]) -> Poll<io::Result<usize>>,
+    ) -> Poll<io::Result<RawChunk>> {
+        let mut fill = |start: u64, field: &mut [u8]| {
+            while self.consumed < start + field.len() as u64 {
+                let offset = (self.consumed - start) as usize;
+                let n = ready!(read(&mut field[offset..]))?;
+                if n == 0 {
+                    return Poll::Ready(Err(io::Error::from(io::ErrorKind::UnexpectedEof)));
+                }
+                self.consumed += n as u64;
+            }
+            Poll::Ready(Ok(()))
+        };
+
+        ready!(fill(0, &mut self.length))?;
+        let length = u32::from_be_bytes(self.length);
+        crate::format::check_chunk_length_limit(length, limit)?;
+
+        let ty = match self.ty {
+            Some(ty) => ty,
+            None => {
+                ready!(fill(4, &mut self.word))?;
+                let ty = ChunkType::new(self.word)?;
+                self.data = try_zeroed_vec(length as usize)?;
+                self.ty = Some(ty);
+                ty
+            }
+        };
+        ready!(fill(8, &mut self.data))?;
+        ready!(fill(8 + u64::from(length), &mut self.word))?;
+        let crc = u32::from_be_bytes(self.word);
+        crate::format::validate_chunk_crc(ty.as_bytes(), &self.data, crc)?;
+        Poll::Ready(Ok(RawChunk {
+            length,
+            ty,
+            data: mem::take(&mut self.data),
+            crc,
+        }))
+    }
 }
 
 /// Writes one PNA chunk to `writer` asynchronously.

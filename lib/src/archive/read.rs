@@ -7,7 +7,10 @@ use crate::{
     chunk::{Chunk, ChunkType, RawChunk},
     entry::{Entry, NormalEntry, RawEntry, ReadEntry, ReadOptions, SolidIntoEntries},
 };
-use std::io::{self, Read, Seek};
+use std::{
+    io::{self, Read, Seek},
+    task::Poll,
+};
 
 /// Verifies that `next` is the archive that follows `current` as its next part.
 fn verify_next_archive_number(current: &ArchiveHeader, next: &ArchiveHeader) -> io::Result<()> {
@@ -60,28 +63,21 @@ impl<R: Read> Archive<R> {
     ///
     /// Returns an error if an I/O error occurs while reading from the archive.
     fn next_raw_item(&mut self) -> io::Result<Option<RawEntry>> {
-        if self.terminal_entry_error {
-            return Ok(None);
-        }
-        let mut chunks = std::mem::take(&mut self.buf);
-        let max_chunk_size = self.max_chunk_size.map_or(u32::MAX, |max| max.get());
-        loop {
-            let chunk = crate::io::read_chunk(&mut self.inner, max_chunk_size)?;
-            match chunk.ty {
-                ChunkType::FEND | ChunkType::SEND => {
-                    chunks.push(chunk);
-                    break;
-                }
-                ChunkType::ANXT => self.next_archive = true,
-                ChunkType::AEND => {
-                    self.verify_archive_end(&chunks)?;
-                    self.buf = chunks;
-                    return Ok(None);
-                }
-                _ => chunks.push(chunk),
+        let result = self.poll_raw_entry(|archive, limit| {
+            #[cfg(feature = "unstable-async")]
+            if archive.pending_chunk.is_some() {
+                return crate::async_io::ChunkDecoder::poll_read(
+                    &mut archive.pending_chunk,
+                    limit,
+                    |buf| Poll::Ready(archive.inner.read_exact(buf).map(|()| buf.len())),
+                );
             }
+            Poll::Ready(crate::io::read_chunk(&mut archive.inner, limit))
+        });
+        match result {
+            Poll::Ready(item) => item.transpose(),
+            Poll::Pending => unreachable!("synchronous reads never yield Pending"),
         }
-        Ok(Some(RawEntry(chunks)))
     }
 
     /// Reads the next entry from the archive.
@@ -173,6 +169,39 @@ impl<R: Read> Archive<R> {
 }
 
 impl<R> Archive<R> {
+    fn poll_raw_entry(
+        &mut self,
+        mut read_chunk: impl FnMut(&mut Self, u32) -> Poll<io::Result<RawChunk>>,
+    ) -> Poll<Option<io::Result<RawEntry>>> {
+        if self.terminal_entry_error {
+            return Poll::Ready(None);
+        }
+        let limit = self.max_chunk_size.map_or(u32::MAX, |max| max.get());
+        loop {
+            let chunk = std::task::ready!(read_chunk(self, limit)).inspect_err(|_| {
+                #[cfg(feature = "unstable-async")]
+                if self.pending_chunk.is_some() {
+                    return;
+                }
+                self.buf = Vec::new();
+            })?;
+            match chunk.ty {
+                ChunkType::FEND | ChunkType::SEND => {
+                    self.buf.push(chunk);
+                    return Poll::Ready(Some(Ok(RawEntry(std::mem::take(&mut self.buf)))));
+                }
+                ChunkType::ANXT => self.next_archive = true,
+                ChunkType::AEND => {
+                    let chunks = std::mem::take(&mut self.buf);
+                    self.verify_archive_end(&chunks)?;
+                    self.buf = chunks;
+                    return Poll::Ready(None);
+                }
+                _ => self.buf.push(chunk),
+            }
+        }
+    }
+
     fn verify_archive_end<D>(&mut self, chunks: &[RawChunk<D>]) -> io::Result<()> {
         // Archive-level ancillary chunks may remain outside an entry.
         if !self.next_archive
@@ -250,34 +279,13 @@ impl<R: futures_io::AsyncRead + Unpin> Archive<R> {
         Ok(Self::with_buffer(reader, header, buf))
     }
 
-    async fn next_raw_item_async(&mut self) -> io::Result<Option<RawEntry>> {
-        if self.terminal_entry_error {
-            return Ok(None);
-        }
-        let mut chunks = std::mem::take(&mut self.buf);
-        let max_chunk_size = self.max_chunk_size.map_or(u32::MAX, |max| max.get());
-        loop {
-            let chunk = crate::async_io::read_chunk(&mut self.inner, max_chunk_size).await?;
-            match chunk.ty {
-                ChunkType::FEND | ChunkType::SEND => {
-                    chunks.push(chunk);
-                    break;
-                }
-                ChunkType::ANXT => self.next_archive = true,
-                ChunkType::AEND => {
-                    self.verify_archive_end(&chunks)?;
-                    self.buf = chunks;
-                    return Ok(None);
-                }
-                _ => chunks.push(chunk),
-            }
-        }
-        Ok(Some(RawEntry(chunks)))
-    }
-
     /// Reads the next entry from the archive.
     ///
     /// Returns `Ok(None)` at the end of the current archive part.
+    /// Dropping the future or the entry stream while pending preserves progress
+    /// in this archive. Synchronous entry reads can also resume if both interfaces
+    /// share the same cursor.
+    ///
     /// This API is unstable.
     ///
     /// # Errors
@@ -286,10 +294,8 @@ impl<R: futures_io::AsyncRead + Unpin> Archive<R> {
     /// the configured size limit, or reading fails.
     #[inline]
     pub async fn read_entry_async(&mut self) -> io::Result<Option<ReadEntry>> {
-        self.next_raw_item_async()
-            .await?
-            .map(TryInto::try_into)
-            .transpose()
+        use futures_util::TryStreamExt;
+        self.entries().try_next().await
     }
 }
 
@@ -313,10 +319,11 @@ impl<R: futures_io::AsyncRead + Unpin> futures_util::Stream for RawEntries<'_, R
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
-        use futures_util::Future;
-        let this = self.get_mut();
-        let mut pinned = std::pin::pin!(this.0.next_raw_item_async());
-        pinned.as_mut().poll(cx).map(|it| it.transpose())
+        self.get_mut().0.poll_raw_entry(|archive, limit| {
+            crate::async_io::ChunkDecoder::poll_read(&mut archive.pending_chunk, limit, |buf| {
+                std::pin::Pin::new(&mut archive.inner).poll_read(cx, buf)
+            })
+        })
     }
 }
 
@@ -392,10 +399,10 @@ impl<R: futures_io::AsyncRead + Unpin> futures_util::Stream for Entries<'_, R> {
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
-        use futures_util::Future;
-        let this = self.get_mut();
-        let mut pinned = std::pin::pin!(this.reader.read_entry_async());
-        pinned.as_mut().poll(cx).map(|it| it.transpose())
+        let mut raw = RawEntries(self.get_mut().reader);
+        std::pin::Pin::new(&mut raw)
+            .poll_next(cx)
+            .map(|item| item.map(|entry| entry.and_then(TryInto::try_into)))
     }
 }
 
@@ -504,6 +511,14 @@ impl<R: Read + Seek> Archive<R> {
     /// ```
     #[inline]
     pub fn seek_to_end(&mut self) -> io::Result<()> {
+        #[cfg(feature = "unstable-async")]
+        if let Some(decoder) = &self.pending_chunk {
+            if decoder.consumed() != 0 {
+                self.inner.seek_relative(-(decoder.consumed() as i64))?;
+            }
+            self.pending_chunk = None;
+            self.buf = Vec::new();
+        }
         let consumed = loop {
             let (ty, consumed) = crate::io::skip_chunk(&mut self.inner)?;
             if ty == ChunkType::AEND {
@@ -772,38 +787,52 @@ mod tests {
     #[cfg(feature = "unstable-async")]
     #[tokio::test]
     async fn async_terminal_entry_error_does_not_wait_for_eof() {
-        use futures_util::{FutureExt, io::AsyncReadExt};
+        use futures_util::{FutureExt, TryStreamExt, io::AsyncReadExt};
         use std::{
             pin::Pin,
             task::{Context, Poll},
         };
 
-        struct PendingReader;
-        impl futures_io::AsyncRead for PendingReader {
+        struct PendingReader<'a>(&'a std::cell::Cell<usize>);
+        impl futures_io::AsyncRead for PendingReader<'_> {
             fn poll_read(
                 self: Pin<&mut Self>,
                 _: &mut Context<'_>,
                 _: &mut [u8],
             ) -> Poll<io::Result<usize>> {
+                self.0.set(self.0.get() + 1);
                 Poll::Pending
             }
         }
 
-        let bytes = incomplete_archive(&NORMAL_ENTRY);
-        let mut reader =
-            Archive::read_header_async(AsyncReadExt::chain(bytes.as_slice(), PendingReader))
-                .await
-                .unwrap();
-        assert!(reader.read_entry_async().await.unwrap().is_some());
-        assert_unterminated(reader.read_entry_async().await.transpose(), ChunkType::FEND);
-        assert!(
-            reader
-                .read_entry_async()
-                .now_or_never()
-                .expect("must not wait after terminal AEND")
-                .unwrap()
-                .is_none()
-        );
+        for (entry, tailer) in [
+            (NORMAL_ENTRY, ChunkType::FEND),
+            (solid_entry(&solid_data()), ChunkType::SEND),
+        ] {
+            let bytes = incomplete_archive(&entry);
+            let polls = std::cell::Cell::new(0);
+            let mut reader = Archive::read_header_async(AsyncReadExt::chain(
+                bytes.as_slice(),
+                PendingReader(&polls),
+            ))
+            .await
+            .unwrap();
+            assert!(reader.read_entry_async().await.unwrap().is_some());
+            assert_unterminated(reader.entries().try_next().await.transpose(), tailer);
+            assert_eq!(
+                reader.read_entry_async().now_or_never().unwrap().unwrap(),
+                None
+            );
+            assert_eq!(
+                RawEntries(&mut reader)
+                    .try_next()
+                    .now_or_never()
+                    .unwrap()
+                    .unwrap(),
+                None
+            );
+            assert_eq!(polls.get(), 0);
+        }
     }
 
     #[cfg(feature = "unstable-async")]
@@ -819,6 +848,282 @@ mod tests {
         assert!(reader.read_entry_async().await.unwrap().is_some());
         assert!(reader.read_entry_async().await.unwrap().is_none());
         assert_eq!(reader.into_inner(), b"remaining bytes");
+    }
+
+    #[cfg(all(feature = "unstable-async", not(target_family = "wasm")))]
+    mod streams {
+        use super::*;
+        use futures_util::{FutureExt, TryStreamExt};
+        use std::{
+            io::BufRead,
+            ops::Range,
+            pin::Pin,
+            task::{Context, Poll},
+        };
+
+        struct Input<'a> {
+            cursor: io::Cursor<&'a [u8]>,
+            pauses: Range<u64>,
+            polls: usize,
+        }
+
+        impl Read for Input<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.cursor.read(buf)
+            }
+        }
+
+        impl Seek for Input<'_> {
+            fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+                self.cursor.seek(pos)
+            }
+        }
+
+        impl futures_io::AsyncRead for Input<'_> {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &mut [u8],
+            ) -> Poll<io::Result<usize>> {
+                self.polls += 1;
+                let mut len = buf.len();
+                if !self.pauses.is_empty() {
+                    let until = self.pauses.start - self.cursor.position();
+                    if until == 0 {
+                        self.pauses.next();
+                        cx.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
+                    len = len.min(until as usize);
+                }
+                Poll::Ready(self.read(&mut buf[..len]))
+            }
+        }
+
+        fn paused(bytes: &[u8], pauses: Range<u64>) -> Archive<Input<'_>> {
+            let mut archive = Archive::read_header(Input {
+                cursor: io::Cursor::new(bytes),
+                pauses,
+                polls: 0,
+            })
+            .unwrap();
+            archive.set_max_chunk_size(1024.try_into().unwrap());
+            archive
+        }
+
+        #[tokio::test]
+        async fn streams_resume_between_bytes_in_entry_order() -> io::Result<()> {
+            let data = solid_data();
+            let solid = solid_entry(&data);
+            let mut bytes = archive_part(0, &[NORMAL_ENTRY, solid].concat());
+            let end = bytes.len() as u64;
+            bytes.extend(b"tail");
+            let mut expected = Archive::read_header_from_slice(&bytes)?;
+            let mut reader = paused(&bytes, 29..end);
+            let mut entries = reader.entries();
+            let mut expected = expected.entries_slice();
+            assert_eq!(
+                entries.try_next().await?.unwrap(),
+                expected.next().unwrap()?.into()
+            );
+            assert_eq!(
+                entries.try_next().await?.unwrap(),
+                expected.next().unwrap()?.into()
+            );
+            assert_eq!(entries.try_next().await?, None);
+            assert_eq!(reader.inner.cursor.position(), end);
+            assert_eq!(reader.inner.cursor.fill_buf()?, b"tail");
+
+            let mut reader = paused(&bytes, 29..end);
+            let mut raw = RawEntries(&mut reader);
+            assert_eq!(
+                raw.try_next().await?.unwrap().0,
+                NORMAL_ENTRY.map(RawChunk::from)
+            );
+            assert_eq!(raw.try_next().await?.unwrap().0, solid.map(RawChunk::from));
+            assert_eq!(raw.try_next().await?, None);
+            assert_eq!(reader.inner.cursor.position(), end);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn cancelled_reads_resume_at_each_byte() -> io::Result<()> {
+            let bytes = archive_part(0, &NORMAL_ENTRY);
+            let end = (bytes.len() - crate::MIN_CHUNK_BYTES_SIZE) as u64;
+            let expected = ReadEntry::<Vec<u8>>::from(
+                Archive::read_header_from_slice(&bytes)?
+                    .entries_slice()
+                    .next()
+                    .unwrap()?,
+            );
+            for pos in 28..end {
+                let mut reader = paused(&bytes, pos..pos + 1);
+                assert!(reader.read_entry_async().now_or_never().is_none());
+                assert_eq!(reader.inner.cursor.position(), pos);
+                assert_eq!(reader.entries().try_next().await?.unwrap(), expected);
+                assert_eq!(reader.inner.cursor.position(), end);
+
+                let mut reader = paused(&bytes, pos..pos + 1);
+                assert!(RawEntries(&mut reader).try_next().now_or_never().is_none());
+                assert_eq!(Iterator::next(&mut reader.entries()).unwrap()?, expected);
+                assert_eq!(reader.inner.cursor.position(), end);
+            }
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn resumed_errors_stop_at_the_failing_field() -> io::Result<()> {
+            let mut bytes = archive_part(0, &NORMAL_ENTRY);
+            bytes[65] ^= 1;
+            let mut reader = paused(&bytes, 51..66);
+            let error = reader.entries().try_next().await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(error.to_string(), "broken chunk");
+            assert_eq!(reader.inner.cursor.position(), 66);
+
+            bytes[57] = b'1';
+            let mut reader = paused(&bytes, 51..58);
+            let error = RawEntries(&mut reader).try_next().await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(error.to_string(), "all characters must be ASCII alphabetic");
+            assert_eq!(reader.inner.cursor.position(), 58);
+
+            bytes.truncate(50);
+            bytes.extend(1025u32.to_be_bytes());
+            bytes.extend(chunk_bytes((ChunkType::AEND, [])));
+            let mut reader = paused(&bytes, 51..54);
+            let error = reader.entries().try_next().await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(
+                error.to_string(),
+                "chunk data length 1025 exceeds limit 1024"
+            );
+            assert_eq!(reader.inner.cursor.position(), 54);
+            assert_eq!(reader.read_entry_async().await?, None);
+            assert_eq!(reader.inner.cursor.position(), 66);
+
+            let bytes = archive_part(0, &NORMAL_ENTRY);
+            for cut in 50..66 {
+                let mut reader = paused(&bytes[..cut], 29..cut as u64);
+                assert_eq!(
+                    reader.entries().try_next().await.unwrap_err().kind(),
+                    io::ErrorKind::UnexpectedEof
+                );
+                assert_eq!(reader.inner.cursor.position(), cut as u64);
+            }
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn pending_chunk_uses_current_limit_until_completed() -> io::Result<()> {
+            let bytes = archive_part(0, &NORMAL_ENTRY);
+            for (pauses, stop, extra_polls) in [
+                (50..51, 54, 1),
+                (52..54, 54, 3),
+                (54..55, 54, 0),
+                (56..57, 56, 0),
+                (59..60, 59, 0),
+                (64..65, 64, 0),
+            ] {
+                let mut reader = paused(&bytes, pauses);
+                assert!(reader.entries().try_next().now_or_never().is_none());
+                let polls = reader.inner.polls;
+                reader.set_max_chunk_size(3.try_into().unwrap());
+                let error = reader.read_entry_async().await.unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert_eq!(error.to_string(), "chunk data length 4 exceeds limit 3");
+                assert_eq!(reader.inner.polls, polls + extra_polls);
+                assert_eq!(reader.inner.cursor.position(), stop);
+                assert_eq!(
+                    reader.next_raw_item().unwrap_err().kind(),
+                    io::ErrorKind::InvalidData
+                );
+                assert_eq!(reader.inner.cursor.position(), stop);
+                reader.set_max_chunk_size(4.try_into().unwrap());
+                assert_eq!(
+                    RawEntries(&mut reader).try_next().await?.unwrap().0,
+                    NORMAL_ENTRY.map(RawChunk::from)
+                );
+            }
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn only_a_lowered_limit_allows_retry_after_a_partial_length() -> io::Result<()> {
+            let entry = [
+                NORMAL_ENTRY[0],
+                (ChunkType::FDAT, b"123456789abcdef"),
+                NORMAL_ENTRY[2],
+            ];
+            let bytes = archive_part(0, &entry);
+            let mut reader = paused(&bytes, 51..52);
+            reader.set_max_chunk_size(10.try_into().unwrap());
+            assert!(reader.read_entry_async().now_or_never().is_none());
+            let error = reader.read_entry_async().await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(error.to_string(), "chunk data length 15 exceeds limit 10");
+            assert_eq!(reader.inner.cursor.position(), 54);
+            assert_eq!(reader.inner.cursor.fill_buf()?, &bytes[54..]);
+            reader.set_max_chunk_size(100.try_into().unwrap());
+            assert_eq!(
+                reader.read_entry_async().await.unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+
+            let mut reader = paused(&bytes, 51..52);
+            reader.set_max_chunk_size(100.try_into().unwrap());
+            assert!(reader.read_entry_async().now_or_never().is_none());
+            reader.set_max_chunk_size(10.try_into().unwrap());
+            let error = reader.next_raw_item().unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(error.to_string(), "chunk data length 15 exceeds limit 10");
+            assert_eq!(reader.inner.cursor.position(), 54);
+            reader.set_max_chunk_size(100.try_into().unwrap());
+            assert_eq!(
+                reader.next_raw_item()?.unwrap().0,
+                entry.map(RawChunk::from)
+            );
+            assert_eq!(reader.inner.cursor.position(), 89);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn cancelled_split_markers_preserve_the_entry_and_next_part() -> io::Result<()> {
+            let mut bytes = split_archive(&NORMAL_ENTRY);
+            let boundary = bytes.len() as u64;
+            bytes.extend(archive_part(1, &[NORMAL_ENTRY[2]]));
+            for pos in boundary - 24..boundary {
+                let mut reader = paused(&bytes, pos..pos + 1);
+                assert!(reader.entries().try_next().now_or_never().is_none());
+                assert_eq!(reader.read_entry_async().await?, None);
+                assert!(reader.has_next_archive());
+                assert_eq!(reader.inner.cursor.position(), boundary);
+                let mut reader = reader.read_next_archive_in_stream()?;
+                assert_eq!(
+                    RawEntries(&mut reader).try_next().await?.unwrap().0,
+                    NORMAL_ENTRY.map(RawChunk::from)
+                );
+                assert_eq!(reader.read_entry_async().await?, None);
+                assert!(!reader.has_next_archive());
+                assert_eq!(reader.inner.cursor.position(), bytes.len() as u64);
+            }
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn seek_after_cancellation_stops_at_start_of_aend() -> io::Result<()> {
+            let bytes = split_archive(&NORMAL_ENTRY);
+            for pos in [59, 71, 85] {
+                let mut reader = paused(&bytes, pos..pos + 1);
+                assert!(reader.read_entry_async().now_or_never().is_none());
+                reader.seek_to_end()?;
+                assert!(reader.has_next_archive());
+                assert_eq!(reader.inner.cursor.position(), 78);
+                assert_eq!(reader.read_entry_async().await?, None);
+                assert_eq!(reader.inner.cursor.position(), 90);
+            }
+            Ok(())
+        }
     }
 
     #[test]
