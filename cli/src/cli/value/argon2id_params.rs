@@ -12,35 +12,24 @@ impl FromStr for Argon2idParams {
 
     #[inline]
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let mut time = None;
-        let mut memory = None;
-        let mut parallelism = None;
+        let mut result = Self {
+            time: None,
+            memory: None,
+            parallelism: None,
+        };
         for param in s.split(',') {
-            let kv = param.split_once('=');
-            if let Some(("t", n)) = kv {
-                time = Some(
-                    n.parse()
-                        .map_err(|it: std::num::ParseIntError| it.to_string())?,
-                )
-            } else if let Some(("m", n)) = kv {
-                memory = Some(
-                    n.parse()
-                        .map_err(|it: std::num::ParseIntError| it.to_string())?,
-                )
-            } else if let Some(("p", n)) = kv {
-                parallelism = Some(
-                    n.parse()
-                        .map_err(|it: std::num::ParseIntError| it.to_string())?,
-                )
-            } else {
-                return Err(format!("Unknown parameter `{param}`"));
-            }
+            let (slot, n) = match param.split_once('=') {
+                Some(("t", n)) => (&mut result.time, n),
+                Some(("m", n)) => (&mut result.memory, n),
+                Some(("p", n)) => (&mut result.parallelism, n),
+                _ => return Err(format!("Unknown parameter `{param}`")),
+            };
+            *slot = Some(
+                n.parse()
+                    .map_err(|it: std::num::ParseIntError| it.to_string())?,
+            );
         }
-        Ok(Self {
-            time,
-            memory,
-            parallelism,
-        })
+        Ok(result)
     }
 }
 
