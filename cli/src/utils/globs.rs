@@ -40,10 +40,10 @@ impl<'s> GlobPatterns<'s> {
     #[inline]
     pub(crate) fn ensure_all_matched(&self) -> anyhow::Result<()> {
         let mut any_unmatched = false;
-        for (idx, &is_matched) in self.matched.iter().enumerate() {
+        for (pattern, &is_matched) in self.raw_patterns.iter().zip(&self.matched) {
             if !is_matched {
                 any_unmatched = true;
-                log::error!("'{}' not found in archive", self.raw_patterns[idx]);
+                log::error!("'{}' not found in archive", pattern);
             }
         }
         if any_unmatched {
@@ -90,11 +90,11 @@ impl<'s> BsdGlobMatcher<'s> {
         self.patterns.is_empty()
     }
 
-    fn pattern_matches_path(&self, idx: usize, path: &str) -> bool {
-        if self.no_recursive {
-            self.patterns[idx].match_inclusion_exact(path)
+    fn pattern_matches_path(pattern: &BsdGlobPattern<'_>, path: &str, no_recursive: bool) -> bool {
+        if no_recursive {
+            pattern.match_inclusion_exact(path)
         } else {
-            self.patterns[idx].match_inclusion(path)
+            pattern.match_inclusion(path)
         }
     }
 
@@ -105,9 +105,9 @@ impl<'s> BsdGlobMatcher<'s> {
     pub(crate) fn matches(&mut self, path: impl AsRef<str>) -> bool {
         let path = path.as_ref();
         let mut matched_any = false;
-        for idx in 0..self.patterns.len() {
-            if self.pattern_matches_path(idx, path) {
-                self.matched[idx] = true;
+        for (pattern, matched) in self.patterns.iter().zip(&mut self.matched) {
+            if Self::pattern_matches_path(pattern, path, self.no_recursive) {
+                *matched = true;
                 matched_any = true;
             }
         }
@@ -117,15 +117,17 @@ impl<'s> BsdGlobMatcher<'s> {
     #[inline]
     pub(crate) fn matches_any_pattern(&self, path: impl AsRef<str>) -> bool {
         let path = path.as_ref();
-        (0..self.patterns.len()).any(|idx| self.pattern_matches_path(idx, path))
+        self.patterns
+            .iter()
+            .any(|pattern| Self::pattern_matches_path(pattern, path, self.no_recursive))
     }
 
     #[inline]
     pub(crate) fn mark_satisfied(&mut self, path: impl AsRef<str>) {
         let path = path.as_ref();
-        for idx in 0..self.patterns.len() {
-            if !self.matched[idx] && self.pattern_matches_path(idx, path) {
-                self.matched[idx] = true;
+        for (pattern, matched) in self.patterns.iter().zip(&mut self.matched) {
+            if !*matched && Self::pattern_matches_path(pattern, path, self.no_recursive) {
+                *matched = true;
             }
         }
     }
@@ -138,10 +140,10 @@ impl<'s> BsdGlobMatcher<'s> {
     #[inline]
     pub(crate) fn ensure_all_matched(&self) -> anyhow::Result<()> {
         let mut any_unmatched = false;
-        for (idx, &is_matched) in self.matched.iter().enumerate() {
+        for (pattern, &is_matched) in self.patterns.iter().zip(&self.matched) {
             if !is_matched {
                 any_unmatched = true;
-                log::error!("'{}' not found in archive", self.patterns[idx].pattern);
+                log::error!("'{}' not found in archive", pattern.pattern);
             }
         }
         if any_unmatched {
