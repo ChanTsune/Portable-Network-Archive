@@ -1193,10 +1193,7 @@ pub(crate) fn collect_extra_chunks(
             let acl_result = utils::acl::get_facl(path, follow_links);
             match acl_result {
                 Ok(acl) => {
-                    chunks.push(RawChunk::from_data(chunk::faCl, acl.platform.to_bytes()));
-                    for ace in acl.entries {
-                        chunks.push(RawChunk::from_data(chunk::faCe, ace.to_bytes()));
-                    }
+                    chunks.extend(chunk::acl_chunks([(&acl.platform, acl.entries.as_slice())]));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
                     log::warn!(

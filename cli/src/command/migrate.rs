@@ -99,13 +99,13 @@ where
 {
     let keep_private_chunks = [crate::chunk::faCl, crate::chunk::faCe];
     let acls = entry.acl()?;
-    let mut acl = vec![];
-    for (platform, entries) in acls {
-        acl.push(RawChunk::from_data(crate::chunk::faCl, platform.to_bytes()).into());
-        for ace in entries {
-            acl.push(RawChunk::from_data(crate::chunk::faCe, ace.to_bytes()).into());
-        }
-    }
+    let mut acl = crate::chunk::acl_chunks(
+        acls.iter()
+            .map(|(platform, entries)| (platform, entries.as_slice())),
+    )
+    .into_iter()
+    .map(RawChunk::from)
+    .collect::<Vec<_>>();
     acl.extend(
         entry
             .extra_chunks()
