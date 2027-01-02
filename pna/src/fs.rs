@@ -106,16 +106,14 @@ where
 {
     let metadata = fs::symlink_metadata(path)?;
     let file_type = metadata.file_type();
-    if file_type.is_symlink() {
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::FileTypeExt;
-            if file_type.is_symlink_dir() {
-                return fs::remove_dir(path);
-            }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if file_type.is_symlink_dir() {
+            return fs::remove_dir(path);
         }
-        fs::remove_file(path)
-    } else if file_type.is_dir() {
+    }
+    if file_type.is_dir() {
         remove_dir_fn(path)
     } else {
         fs::remove_file(path)
