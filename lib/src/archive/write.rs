@@ -456,10 +456,11 @@ fn begin_solid_stream<W: WriteChunk>(
         option.compression(),
         option.encryption(),
         option.cipher_mode(),
-    );
-    let context = get_writer_context(option, ChunkType::SHED, &header.to_bytes())?;
+    )
+    .to_bytes();
+    let context = get_writer_context(option, ChunkType::SHED, &header)?;
 
-    inner.write_chunk((ChunkType::SHED, header.to_bytes()))?;
+    inner.write_chunk((ChunkType::SHED, header))?;
     if let Some(WriteCipher { context: c, .. }) = &context.cipher {
         inner.write_chunk((ChunkType::PHSF, c.phsf.as_bytes()))?;
     }
