@@ -386,15 +386,8 @@ pub(crate) struct EntryIterator<R: Read>(EntryReader<R>);
 fn read_next_normal_entry_from_stream<R: Read>(reader: &mut R) -> Option<io::Result<NormalEntry>> {
     let mut chunks = Vec::new();
     loop {
-        let chunk = crate::io::read_chunk(reader, u32::MAX);
-        match chunk {
-            Ok(chunk) => match chunk.ty {
-                ChunkType::FEND => {
-                    chunks.push(chunk);
-                    break;
-                }
-                _ => chunks.push(chunk),
-            },
+        let chunk = match crate::io::read_chunk(reader, u32::MAX) {
+            Ok(chunk) => chunk,
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
                 return if chunks.is_empty() {
                     None
@@ -403,6 +396,11 @@ fn read_next_normal_entry_from_stream<R: Read>(reader: &mut R) -> Option<io::Res
                 };
             }
             Err(e) => return Some(Err(e)),
+        };
+        let end = chunk.ty == ChunkType::FEND;
+        chunks.push(chunk);
+        if end {
+            break;
         }
     }
     Some(NormalEntry::parse_chunks(chunks))
