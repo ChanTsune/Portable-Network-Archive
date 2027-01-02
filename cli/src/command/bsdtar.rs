@@ -1615,6 +1615,7 @@ fn run_update(args: BsdtarCommand, umask: Umask) -> anyhow::Result<()> {
         &create_options,
         target_items,
         false,
+        false,
         MissingTimePolicy::default(),
         &mut out_archive,
         TransformStrategyUnSolid,

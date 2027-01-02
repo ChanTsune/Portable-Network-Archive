@@ -23,6 +23,7 @@ struct FileId(u64, u64); // (device, inode)
 #[cfg(any(unix, windows, target_os = "wasi"))]
 #[derive(Debug, Clone)]
 struct HardlinkInfo {
+    group: usize,
     first_path: PathBuf,
     expected_nlinks: u64,
     archived_count: u64,
@@ -438,27 +439,32 @@ pub(crate) struct HardlinkResolver {
 }
 
 impl HardlinkResolver {
+    /// Identify every member of a multiply linked file, including the first.
+    /// The first path is for diagnostics and need not survive archive selection.
     #[cfg(any(unix, windows, all(target_os = "wasi", target_env = "p1")))]
     #[inline]
     pub(crate) fn resolve(
         &mut self,
         path: &Path,
         follow_symlink: bool,
-    ) -> io::Result<Option<PathBuf>> {
+    ) -> io::Result<Option<usize>> {
         let (id, nlinks) = get_file_id_and_nlinks(path, follow_symlink)?;
         if 1 < nlinks {
             if let Some(info) = self.seen.get_mut(&id) {
                 info.archived_count += 1;
-                return Ok(Some(info.first_path.clone()));
+                return Ok(Some(info.group));
             }
+            let group = self.seen.len();
             self.seen.insert(
                 id,
                 HardlinkInfo {
+                    group,
                     first_path: path.to_path_buf(),
                     expected_nlinks: nlinks,
                     archived_count: 1,
                 },
             );
+            return Ok(Some(group));
         }
         Ok(None)
     }
@@ -473,7 +479,7 @@ impl HardlinkResolver {
         &mut self,
         path: &Path,
         follow_symlink: bool,
-    ) -> io::Result<Option<PathBuf>> {
+    ) -> io::Result<Option<usize>> {
         // Open once so the link count and the identity being compared both
         // come from the same resolved object.
         let descriptor = preopen::Resolver::new().open(path, follow_symlink)?;
@@ -484,18 +490,20 @@ impl HardlinkResolver {
         for (seen_descriptor, info) in &mut self.seen {
             if descriptor.is_same_object(seen_descriptor) {
                 info.archived_count += 1;
-                return Ok(Some(info.first_path.clone()));
+                return Ok(Some(info.group));
             }
         }
+        let group = self.seen.len();
         self.seen.push((
             descriptor,
             HardlinkInfo {
+                group,
                 first_path: path.to_path_buf(),
                 expected_nlinks: nlinks,
                 archived_count: 1,
             },
         ));
-        Ok(None)
+        Ok(Some(group))
     }
 
     #[cfg(not(any(unix, windows, target_os = "wasi")))]
@@ -504,7 +512,7 @@ impl HardlinkResolver {
         &mut self,
         _path: &Path,
         _follow_symlink: bool,
-    ) -> io::Result<Option<PathBuf>> {
+    ) -> io::Result<Option<usize>> {
         Ok(None)
     }
 

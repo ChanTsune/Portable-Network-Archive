@@ -30,9 +30,9 @@ pub(crate) use path_filter::PathFilter;
 use path_slash::*;
 pub(crate) use path_transformer::PathTransformers;
 use pna::{
-    Archive, DataKind, DirEntryBuilder, EntryContent, FileEntryBuilder, HardLinkEntryBuilder,
-    KdfCostLimits, LinkTargetType, Metadata, NormalEntry, OpaqueEntryBuilder, PNA_SIGNATURE,
-    ReadEntry, ReadOptions, SymlinkEntryBuilder, WriteOptions, prelude::*,
+    Archive, DataKind, DirEntryBuilder, EntryContent, EntryName, EntryReference, FileEntryBuilder,
+    HardLinkEntryBuilder, KdfCostLimits, LinkTargetType, Metadata, NormalEntry, OpaqueEntryBuilder,
+    PNA_SIGNATURE, ReadEntry, ReadOptions, SymlinkEntryBuilder, WriteOptions, prelude::*,
 };
 use std::{
     borrow::Cow,
@@ -332,10 +332,34 @@ pub(crate) struct CollectedEntry {
 
 #[derive(Clone, Debug)]
 pub(crate) enum StoreAs {
-    File,
+    /// The group identifies paths to the same file across all operands.
+    File(Option<usize>),
     Dir,
     Symlink(LinkTargetType),
-    Hardlink(PathBuf),
+    Hardlink(EntryReference),
+}
+
+impl CollectedEntry {
+    /// Bind generated links in input order, before parallel entry creation.
+    pub(crate) fn bind_hardlink(
+        &mut self,
+        name: &EntryName,
+        editor: &PathnameEditor,
+        targets: &mut HashMap<usize, (EntryName, EntryReference)>,
+    ) {
+        let StoreAs::File(Some(group)) = self.store_as else {
+            return;
+        };
+        if let Some((original, reference)) = targets.get(&group) {
+            // Distinct source names can collapse to one archive name.
+            if reference.as_str() != name.as_str() || *original == EntryName::from_lossy(&self.path)
+            {
+                self.store_as = StoreAs::Hardlink(reference.clone());
+            }
+        } else if let Some(reference) = editor.hardlink_reference(&self.path, name) {
+            targets.insert(group, (EntryName::from_lossy(&self.path), reference));
+        }
+    }
 }
 
 /// Source of an archive to include (file path or stdin).
@@ -488,7 +512,7 @@ pub(crate) enum CollectedItem {
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum EntryResult {
     /// A single entry from a filesystem item.
-    Single(io::Result<Option<NormalEntry>>),
+    Single(io::Result<NormalEntry>),
     /// A batch of entries from an archive source.
     Batch(io::Result<Vec<io::Result<Option<NormalEntry>>>>),
 }
@@ -496,7 +520,7 @@ pub(crate) enum EntryResult {
 impl EntryResult {
     pub(crate) fn into_entries(self) -> Vec<io::Result<Option<NormalEntry>>> {
         match self {
-            EntryResult::Single(entry) => vec![entry],
+            EntryResult::Single(entry) => vec![entry.map(Some)],
             EntryResult::Batch(entries) => entries.unwrap_or_else(|e| vec![Err(e)]),
         }
     }
@@ -511,9 +535,7 @@ where
     for result in ReorderByIndex::new(results.into_iter()) {
         match result {
             EntryResult::Single(entry) => {
-                if let Some(entry) = entry? {
-                    add_entry(entry)?;
-                }
+                add_entry(entry?)?;
             }
             EntryResult::Batch(entries) => {
                 for entry in entries? {
@@ -539,15 +561,23 @@ pub(crate) fn spawn_entry_results(
 ) -> std::sync::mpsc::Receiver<(usize, EntryResult)> {
     let (tx, rx) = std::sync::mpsc::channel();
     rayon::scope_fifo(|s| {
-        for (idx, item) in target_items.into_iter().enumerate() {
+        let mut targets = HashMap::new();
+        let mut idx = 0;
+        for item in target_items {
             match item {
-                CollectedItem::Filesystem(entry) => {
+                CollectedItem::Filesystem(mut entry) => {
+                    let editor = &create_options.pathname_editor;
+                    let Some(name) = editor.edit_entry_name(&entry.path) else {
+                        log::debug!("Skip: {}", entry.path.display());
+                        continue;
+                    };
+                    entry.bind_hardlink(&name, editor, &mut targets);
                     let tx = tx.clone();
                     s.spawn_fifo(move |_| {
                         log::debug!("Adding: {}", entry.path.display());
                         tx.send((
                             idx,
-                            EntryResult::Single(create_entry(&entry, create_options)),
+                            EntryResult::Single(create_entry(entry, name, create_options)),
                         ))
                         .unwrap_or_else(|_| unreachable!("receiver is held by scope owner"));
                     })
@@ -566,6 +596,7 @@ pub(crate) fn spawn_entry_results(
                         .unwrap_or_else(|_| unreachable!("receiver is held by scope owner"));
                 }
             }
+            idx += 1;
         }
 
         drop(tx);
@@ -687,10 +718,8 @@ fn normalize_non_follow_root_path<'a>(path: &'a Path, options: &CollectOptions<'
 ///   `options.follow_command_links` is true, only the top-level input path (depth 0)
 ///   is followed; nested symlinks require `follow_links`. Broken symlinks are
 ///   still returned as `StoreAs::Symlink`.
-/// - Hard links: regular files detected as hard links to a previously seen
-///   file are returned as `StoreAs::Hardlink(<target>)`, where `<target>` is the
-///   canonical path of the first occurrence; otherwise they are returned as
-///   `StoreAs::File`.
+/// - Hard links: all paths sharing an identity are assigned the same group.
+///   The archive target is selected after filtering and pathname editing.
 /// - One File System: when `options.one_file_system` is true, the traversal will not
 ///   cross filesystem boundaries.
 /// - Unsupported types: special files that are neither regular files, dirs, nor
@@ -806,15 +835,11 @@ pub(crate) fn collect_items_with_state(
                     let link_target_type = detect_symlink_target_type(&entry_path, &meta)?;
                     Some((StoreAs::Symlink(link_target_type), meta))
                 } else if is_file {
-                    if let Some(linked) = hardlink_resolver
+                    let group = hardlink_resolver
                         .resolve(&entry_path, should_follow)
                         .ok()
-                        .flatten()
-                    {
-                        Some((StoreAs::Hardlink(linked), fs::metadata(&entry_path)?))
-                    } else {
-                        Some((StoreAs::File, fs::metadata(&entry_path)?))
-                    }
+                        .flatten();
+                    Some((StoreAs::File(group), fs::metadata(&entry_path)?))
                 } else if is_dir {
                     if options.keep_dir {
                         Some((StoreAs::Dir, fs::metadata(&entry_path)?))
@@ -956,28 +981,20 @@ pub(crate) fn write_from_path(writer: &mut impl Write, path: impl AsRef<Path>) -
 }
 
 pub(crate) fn create_entry(
-    item: &CollectedEntry,
+    CollectedEntry {
+        ref path,
+        store_as,
+        ref metadata,
+    }: CollectedEntry,
+    entry_name: EntryName,
     CreateOptions {
         option,
         keep_options,
         pathname_editor,
     }: &CreateOptions,
-) -> io::Result<Option<NormalEntry>> {
-    let CollectedEntry {
-        path,
-        store_as,
-        metadata,
-    } = item;
-    let Some(entry_name) = pathname_editor.edit_entry_name(path) else {
-        log::debug!("Skip: {}", path.display());
-        return Ok(None);
-    };
+) -> io::Result<NormalEntry> {
     match store_as {
-        StoreAs::Hardlink(source) => {
-            let Some((reference, _)) = pathname_editor.edit_hardlink(source) else {
-                log::debug!("Skip: {}", path.display());
-                return Ok(None);
-            };
+        StoreAs::Hardlink(reference) => {
             let mut entry = HardLinkEntryBuilder::new(entry_name, reference)?;
             entry.metadata(build_entry_metadata(path, keep_options, metadata)?);
             for chunk in collect_extra_chunks(path, keep_options, metadata)? {
@@ -991,14 +1008,14 @@ pub(crate) fn create_entry(
             let mut entry = SymlinkEntryBuilder::new(entry_name, reference)?;
             entry.metadata(
                 build_entry_metadata(path, keep_options, metadata)?
-                    .with_link_target_type(Some(*link_target_type)),
+                    .with_link_target_type(Some(link_target_type)),
             );
             for chunk in collect_extra_chunks(path, keep_options, metadata)? {
                 entry.add_extra_chunk(chunk);
             }
             entry.build()
         }
-        StoreAs::File => {
+        StoreAs::File(_) => {
             let mut entry = FileEntryBuilder::new_with_options(entry_name, option)?;
             write_from_path(&mut entry, path)?;
             entry.metadata(build_entry_metadata(path, keep_options, metadata)?);
@@ -1016,7 +1033,6 @@ pub(crate) fn create_entry(
             entry.build()
         }
     }
-    .map(Some)
 }
 
 pub(crate) fn entry_option(
@@ -1276,7 +1292,7 @@ pub(crate) fn collect_extra_chunks(
 
 pub(crate) struct TransformContext<'a> {
     password: Option<&'a [u8]>,
-    read_options: ReadOptions,
+    pub(crate) read_options: ReadOptions,
 }
 
 impl<'a> TransformContext<'a> {
