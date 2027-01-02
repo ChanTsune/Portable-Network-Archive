@@ -90,9 +90,6 @@ fn owner_name_bounded(s: &str) -> Option<&str> {
         return None;
     }
     const MAX: usize = u8::MAX as usize;
-    if s.len() <= MAX {
-        return Some(s);
-    }
     Some(&s[..s.floor_char_boundary(MAX)])
 }
 
