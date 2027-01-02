@@ -290,60 +290,34 @@ impl fmt::Display for Format {
     }
 }
 
-#[derive(Debug)]
-enum EntryType {
-    File(String),
-    Directory(String),
-    SymbolicLink(String, String),
-    HardLink(String, String),
-    Unknown(String, DataKind),
+struct BsdLongStyleDisplay<'a> {
+    kind: DataKind,
+    name: &'a str,
+    link_target: Option<&'a str>,
 }
 
-impl EntryType {
-    #[inline]
-    fn name(&self) -> &str {
-        match self {
-            EntryType::File(name)
-            | EntryType::Directory(name)
-            | EntryType::SymbolicLink(name, _)
-            | EntryType::HardLink(name, _)
-            | EntryType::Unknown(name, _) => name,
-        }
-    }
-
-    #[inline]
-    fn into_name(self) -> String {
-        match self {
-            EntryType::File(name)
-            | EntryType::Directory(name)
-            | EntryType::SymbolicLink(name, _)
-            | EntryType::HardLink(name, _)
-            | EntryType::Unknown(name, _) => name,
-        }
-    }
-
-    #[inline]
-    fn bsd_long_style_display(&self) -> EntryTypeBsdLongStyleDisplay<'_> {
-        EntryTypeBsdLongStyleDisplay(self)
-    }
-}
-
-struct EntryTypeBsdLongStyleDisplay<'a>(&'a EntryType);
-
-impl Display for EntryTypeBsdLongStyleDisplay<'_> {
+impl Display for BsdLongStyleDisplay<'_> {
     #[inline]
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            EntryType::File(name) => Display::fmt(&name, f),
-            EntryType::Directory(name) if name.ends_with('/') => Display::fmt(&name, f),
-            EntryType::Directory(name) => write!(f, "{name}/"),
-            EntryType::SymbolicLink(name, link_to) => {
-                write!(f, "{name} -> {link_to}")
+        match self.kind {
+            DataKind::DIRECTORY if !self.name.ends_with('/') => write!(f, "{}/", self.name),
+            DataKind::SYMBOLIC_LINK => {
+                write!(
+                    f,
+                    "{} -> {}",
+                    self.name,
+                    self.link_target.unwrap_or_default()
+                )
             }
-            EntryType::HardLink(name, link_to) => {
-                write!(f, "{name} link to {link_to}")
+            DataKind::HARD_LINK => {
+                write!(
+                    f,
+                    "{} link to {}",
+                    self.name,
+                    self.link_target.unwrap_or_default()
+                )
             }
-            EntryType::Unknown(name, _) => Display::fmt(&name, f),
+            _ => Display::fmt(&self.name, f),
         }
     }
 }
@@ -388,7 +362,9 @@ struct TableRow {
     created: Option<SystemTime>,
     modified: Option<SystemTime>,
     accessed: Option<SystemTime>,
-    entry_type: EntryType,
+    name: String,
+    kind: DataKind,
+    link_target: Option<String>,
     xattrs: Vec<ExtendedAttribute>,
     acl: HashMap<chunk::AcePlatform, Vec<chunk::Ace>>,
     privates: Vec<(ChunkType, usize)>,
@@ -399,6 +375,15 @@ impl TableRow {
     #[inline]
     fn permission_mode(&self) -> u16 {
         self.ownership.mode.unwrap_or(0)
+    }
+
+    #[inline]
+    fn bsd_long_style_display(&self) -> BsdLongStyleDisplay<'_> {
+        BsdLongStyleDisplay {
+            kind: self.kind,
+            name: &self.name,
+            link_target: self.link_target.as_deref(),
+        }
     }
 
     /// Construct a TableRow from an entry, only collecting expensive metadata when needed.
@@ -414,6 +399,7 @@ impl TableRow {
         RawChunk<T>: Chunk,
     {
         let metadata = entry.metadata();
+        let kind = entry.data_kind();
         // Only parse ACL if needed
         let acl = if collect.acl {
             entry.acl()?
@@ -455,34 +441,23 @@ impl TableRow {
             created: metadata.saturating_created_time(),
             modified: metadata.saturating_modified_time(),
             accessed: metadata.saturating_accessed_time(),
-            entry_type: match entry.data_kind() {
-                DataKind::SYMBOLIC_LINK => EntryType::SymbolicLink(
-                    entry.name().to_string(),
-                    // Only read link target if needed (requires decompression)
-                    if collect.link_target {
-                        match entry.content(read_options) {
-                            Ok(EntryContent::SymbolicLink(target)) => target.to_string(),
-                            _ => "-".into(),
-                        }
-                    } else {
-                        String::new()
-                    },
-                ),
-                DataKind::HARD_LINK => EntryType::HardLink(
-                    entry.name().to_string(),
-                    // Only read link target if needed (requires decompression)
-                    if collect.link_target {
-                        match entry.content(read_options) {
-                            Ok(EntryContent::HardLink(target)) => target.to_string(),
-                            _ => "-".into(),
-                        }
-                    } else {
-                        String::new()
-                    },
-                ),
-                DataKind::DIRECTORY => EntryType::Directory(entry.name().to_string()),
-                DataKind::FILE => EntryType::File(entry.name().to_string()),
-                kind => EntryType::Unknown(entry.name().to_string(), kind),
+            name: entry.name().to_string(),
+            kind,
+            // Only read link target if needed (requires decompression)
+            link_target: if collect.link_target {
+                match kind {
+                    DataKind::SYMBOLIC_LINK => Some(match entry.content(read_options) {
+                        Ok(EntryContent::SymbolicLink(target)) => target.to_string(),
+                        _ => "-".into(),
+                    }),
+                    DataKind::HARD_LINK => Some(match entry.content(read_options) {
+                        Ok(EntryContent::HardLink(target)) => target.to_string(),
+                        _ => "-".into(),
+                    }),
+                    _ => None,
+                }
+            } else {
+                None
             },
             // Only collect xattrs if needed
             xattrs: if collect.xattrs {
@@ -750,7 +725,7 @@ pub(crate) fn run_list_archive<'a>(
                             collect_opts,
                         )?;
                         let time_ok = args.time_filters.matches(row.created, row.modified);
-                        if time_ok && !filter_ref.excluded(row.entry_type.name()) {
+                        if time_ok && !filter_ref.excluded(&row.name) {
                             globs.mark_satisfied(entry.name());
                             entries.push(row);
                         }
@@ -770,7 +745,7 @@ pub(crate) fn run_list_archive<'a>(
                     }
                     let row = TableRow::from_entry(&item, &read_options, None, collect_opts)?;
                     let time_ok = args.time_filters.matches(row.created, row.modified);
-                    if time_ok && !filter_ref.excluded(row.entry_type.name()) {
+                    if time_ok && !filter_ref.excluded(&row.name) {
                         globs.mark_satisfied(item.name());
                         entries.push(row);
                     }
@@ -802,9 +777,9 @@ fn print_entries<'a>(
     options: ListOptions,
 ) -> anyhow::Result<()> {
     entries.retain_mut(|r| {
-        let matched = globs.is_empty() || globs.matches(r.entry_type.name());
+        let matched = globs.is_empty() || globs.matches(&r.name);
         let time_ok = options.time_filters.matches(r.created, r.modified);
-        matched && time_ok && !filter.excluded(r.entry_type.name())
+        matched && time_ok && !filter.excluded(&r.name)
     });
     globs.ensure_all_matched()?;
     if options.out_to_stderr {
@@ -863,7 +838,7 @@ fn bsd_tar_list_entries_to(
         let nlink = 0; // BSD tar show always 0
         let permission = row.permission_mode();
         let has_acl = !row.acl.is_empty();
-        let perm = PermissionDisplay::bsdtar(&row.entry_type, permission, has_acl);
+        let perm = PermissionDisplay::bsdtar(row.kind, permission, has_acl);
         let size = row.raw_size.unwrap_or(0);
         let mtime = bsd_tar_time(now, &tz, row.modified.unwrap_or(now));
         let (uname, gname): (Cow<str>, Cow<str>) = if !has_owner_group_identity(&row.ownership) {
@@ -885,7 +860,7 @@ fn bsd_tar_list_entries_to(
                 },
             )
         };
-        let name = row.entry_type.bsd_long_style_display();
+        let name = row.bsd_long_style_display();
         u_width = u_width.max(uname.len());
         let gname_len = gname.len();
         let size_len = size.checked_ilog10().unwrap_or(0) as usize + 1;
@@ -918,20 +893,20 @@ impl<'a> Display for SimpleListDisplay<'a> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         use core::fmt::Write;
         self.entries.iter().try_for_each(|path| {
-            let name = path.entry_type.name();
+            let name = path.name.as_str();
             if self.options.hide_control_chars {
                 Display::fmt(&hide_control_chars(name), f)
             } else {
                 Display::fmt(name, f)
             }?;
-            match &path.entry_type {
-                EntryType::Directory(name)
+            match path.kind {
+                DataKind::DIRECTORY
                     if (self.options.dir_trailing_slash || self.options.classify)
-                        && !name.ends_with('/') =>
+                        && !path.name.ends_with('/') =>
                 {
                     f.write_char('/')?
                 }
-                EntryType::SymbolicLink(_, _) if self.options.classify => f.write_char('@')?,
+                DataKind::SYMBOLIC_LINK if self.options.classify => f.write_char('@')?,
                 _ => (),
             };
             f.write_str(self.options.line_ending.as_str())
@@ -1001,7 +976,7 @@ fn detail_list_entries_to(
                 Some(content.encryption),
                 Some(content.compression),
                 Some(paint_permission(
-                    &content.entry_type,
+                    content.kind,
                     permission_mode,
                     has_xattr,
                     has_acl,
@@ -1029,7 +1004,12 @@ fn detail_list_entries_to(
                     }
                     .map_or_else(|| "-".into(), |d| datetime(options.time_format, &tz, d)),
                 ),
-                Some(detailed_format_name(content.entry_type, options)),
+                Some(detailed_format_name(
+                    content.name,
+                    content.kind,
+                    content.link_target,
+                    options,
+                )),
             ]
             .into_iter()
             .flatten(),
@@ -1109,18 +1089,24 @@ fn detail_list_entries_to(
     writeln!(out, "{table}")
 }
 
-fn detailed_format_name(entry: EntryType, options: &ListOptions) -> String {
-    let name = match entry {
-        EntryType::Directory(path) if options.classify && !path.ends_with('/') => {
-            format!("{path}/")
+fn detailed_format_name(
+    name: String,
+    kind: DataKind,
+    link_target: Option<String>,
+    options: &ListOptions,
+) -> String {
+    let link_target = link_target.as_deref().unwrap_or_default();
+    let name = match kind {
+        DataKind::DIRECTORY if options.classify && !name.ends_with('/') => {
+            format!("{name}/")
         }
-        EntryType::SymbolicLink(name, link_to) if options.classify => {
-            format!("{name}@ -> {link_to}")
+        DataKind::SYMBOLIC_LINK if options.classify => {
+            format!("{name}@ -> {link_target}")
         }
-        EntryType::File(path) | EntryType::Directory(path) | EntryType::Unknown(path, _) => path,
-        EntryType::SymbolicLink(path, link_to) | EntryType::HardLink(path, link_to) => {
-            format!("{path} -> {link_to}")
+        DataKind::SYMBOLIC_LINK | DataKind::HARD_LINK => {
+            format!("{name} -> {link_target}")
         }
+        _ => name,
     };
     if options.hide_control_chars {
         hide_control_chars(&name).to_string()
@@ -1225,16 +1211,16 @@ const STYLE_DIR: Style = Style::new().fg_color(Some(Colour::Ansi(AnsiColor::Mage
 const STYLE_LINK: Style = Style::new().fg_color(Some(Colour::Ansi(AnsiColor::Cyan)));
 const STYLE_HYPHEN: Style = Style::new();
 
-fn kind_paint(kind: &EntryType) -> impl Display + 'static {
+fn kind_paint(kind: DataKind) -> impl Display + 'static {
     match kind {
-        EntryType::File(_) | EntryType::HardLink(_, _) => STYLE_HYPHEN.paint('.'),
-        EntryType::Directory(_) => STYLE_DIR.paint('d'),
-        EntryType::SymbolicLink(_, _) => STYLE_LINK.paint('l'),
-        EntryType::Unknown(_, _) => STYLE_HYPHEN.paint('?'),
+        DataKind::FILE | DataKind::HARD_LINK => STYLE_HYPHEN.paint('.'),
+        DataKind::DIRECTORY => STYLE_DIR.paint('d'),
+        DataKind::SYMBOLIC_LINK => STYLE_LINK.paint('l'),
+        _ => STYLE_HYPHEN.paint('?'),
     }
 }
 
-fn paint_permission(kind: &EntryType, permission: u16, has_xattr: bool, has_acl: bool) -> String {
+fn paint_permission(kind: DataKind, permission: u16, has_xattr: bool, has_acl: bool) -> String {
     let paint = |style: &'static Style, c: char, bit: u16| {
         if permission & bit != 0 {
             style.paint(c)
@@ -1265,12 +1251,12 @@ fn paint_permission(kind: &EntryType, permission: u16, has_xattr: bool, has_acl:
     )
 }
 
-const fn kind_char(kind: &EntryType) -> char {
+const fn kind_char(kind: DataKind) -> char {
     match kind {
-        EntryType::File(_) | EntryType::HardLink(_, _) => '-',
-        EntryType::Directory(_) => 'd',
-        EntryType::SymbolicLink(_, _) => 'l',
-        EntryType::Unknown(_, _) => '?',
+        DataKind::FILE | DataKind::HARD_LINK => '-',
+        DataKind::DIRECTORY => 'd',
+        DataKind::SYMBOLIC_LINK => 'l',
+        _ => '?',
     }
 }
 
@@ -1281,7 +1267,7 @@ struct PermissionDisplay {
 }
 
 impl PermissionDisplay {
-    const fn new(kind: &EntryType, permission: u16, has_xattr: bool, has_acl: bool) -> Self {
+    const fn new(kind: DataKind, permission: u16, has_xattr: bool, has_acl: bool) -> Self {
         Self {
             kind: kind_char(kind),
             permission,
@@ -1297,14 +1283,14 @@ impl PermissionDisplay {
 
     /// Match bsdtar's `archive_entry_strmode`: `'h'` for hardlinks,
     /// only `'+'` for ACL (no `'@'` for xattr).
-    const fn bsdtar(kind: &EntryType, permission: u16, has_acl: bool) -> Self {
+    const fn bsdtar(kind: DataKind, permission: u16, has_acl: bool) -> Self {
         Self {
             kind: match kind {
-                EntryType::File(_) => '-',
-                EntryType::HardLink(_, _) => 'h',
-                EntryType::Directory(_) => 'd',
-                EntryType::SymbolicLink(_, _) => 'l',
-                EntryType::Unknown(_, _) => '?',
+                DataKind::FILE => '-',
+                DataKind::HARD_LINK => 'h',
+                DataKind::DIRECTORY => 'd',
+                DataKind::SYMBOLIC_LINK => 'l',
+                _ => '?',
             },
             permission,
             indicator: if has_acl { '+' } else { ' ' },
@@ -1404,9 +1390,9 @@ fn json_line_entries_to(
             let owner = it.ownership.uname.as_deref().unwrap_or("");
             let group = it.ownership.gname.as_deref().unwrap_or("");
             FileInfo {
-                filename: it.entry_type.name(),
+                filename: it.name.as_str(),
                 permissions: PermissionDisplay::new(
-                    &it.entry_type,
+                    it.kind,
                     permission_mode,
                     !it.xattrs.is_empty(),
                     !it.acl.is_empty(),
@@ -1525,13 +1511,13 @@ fn delimited_entries_to(
             .map_or_else(String::new, |d| datetime(TimeFormat::Long, &tz, d));
 
             let permission = PermissionDisplay::new(
-                &row.entry_type,
+                row.kind,
                 permission_mode,
                 !row.xattrs.is_empty(),
                 !row.acl.is_empty(),
             );
             [
-                Some(row.entry_type.into_name()),
+                Some(row.name),
                 Some(permission.to_string()),
                 Some(owner),
                 Some(group),
@@ -1618,14 +1604,7 @@ fn tree_entries_to(
 ) -> io::Result<()> {
     let mut files = FileTree::default();
     for it in &entries {
-        let (name, kind) = match &it.entry_type {
-            EntryType::File(name) => (name.as_str(), DataKind::FILE),
-            EntryType::Directory(name) => (name.as_str(), DataKind::DIRECTORY),
-            EntryType::SymbolicLink(name, _) => (name.as_str(), DataKind::SYMBOLIC_LINK),
-            EntryType::HardLink(name, _) => (name.as_str(), DataKind::HARD_LINK),
-            EntryType::Unknown(name, kind) => (name.as_str(), *kind),
-        };
-        files.insert(name, kind);
+        files.insert(&it.name, it.kind);
     }
     let mut tree = termtree::Tree::new(TreeLabel::root());
     append_tree_children(&mut tree, &files, options);
@@ -1700,22 +1679,25 @@ mod tests {
     }
 
     #[test]
-    fn unknown_entry_type_does_not_render_as_file() {
-        let entry_type =
-            EntryType::Unknown("private-entry".into(), DataKind::new_private(128).unwrap());
+    fn unknown_kind_does_not_render_as_file() {
+        let kind = DataKind::new_private(128).unwrap();
 
-        assert_eq!(entry_type.name(), "private-entry");
         assert_eq!(
-            entry_type.bsd_long_style_display().to_string(),
+            BsdLongStyleDisplay {
+                kind,
+                name: "private-entry",
+                link_target: None,
+            }
+            .to_string(),
             "private-entry"
         );
-        assert_eq!(kind_char(&entry_type), '?');
+        assert_eq!(kind_char(kind), '?');
         assert_eq!(
-            PermissionDisplay::new(&entry_type, 0o644, false, false).to_string(),
+            PermissionDisplay::new(kind, 0o644, false, false).to_string(),
             "?rw-r--r-- "
         );
         assert_eq!(
-            PermissionDisplay::bsdtar(&entry_type, 0o644, false).to_string(),
+            PermissionDisplay::bsdtar(kind, 0o644, false).to_string(),
             "?rw-r--r-- "
         );
     }
