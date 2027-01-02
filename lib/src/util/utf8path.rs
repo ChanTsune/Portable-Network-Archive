@@ -4,19 +4,11 @@ use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 
 #[inline]
 pub(crate) fn normalize_utf8path(path: impl AsRef<Utf8Path>) -> Utf8PathBuf {
-    let path = path.as_ref();
-    let mut components = path.components().peekable();
-    let mut buf = if let Some(p @ Utf8Component::Prefix(..)) = components.peek() {
-        let buf = Utf8PathBuf::from(p);
-        components.next();
-        buf
-    } else {
-        Utf8PathBuf::new()
-    };
-    for c in components {
+    let mut buf = Utf8PathBuf::new();
+    for c in path.as_ref().components() {
         match c {
-            Utf8Component::Prefix(_) => unreachable!(),
-            Utf8Component::RootDir => buf.push(c),
+            Utf8Component::Prefix(_) => buf = Utf8PathBuf::from(&c),
+            Utf8Component::RootDir | Utf8Component::Normal(_) => buf.push(c),
             Utf8Component::CurDir => (),
             Utf8Component::ParentDir => match buf.components().next_back() {
                 Some(Utf8Component::Normal(_)) => {
@@ -26,7 +18,6 @@ pub(crate) fn normalize_utf8path(path: impl AsRef<Utf8Path>) -> Utf8PathBuf {
                 Some(Utf8Component::RootDir | Utf8Component::Prefix(_)) => {}
                 Some(Utf8Component::CurDir) => unreachable!("normalized path must not contain '.'"),
             },
-            Utf8Component::Normal(_) => buf.push(c),
         }
     }
     buf
