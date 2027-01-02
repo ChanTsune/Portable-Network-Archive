@@ -14,7 +14,7 @@ use crate::{
 };
 use aes::Aes256;
 use camellia::Camellia256;
-use crypto_common::BlockSizeUser;
+use crypto_common::Block;
 use password_hash::phc::Output;
 use std::io::{self, Read};
 
@@ -80,19 +80,19 @@ pub(crate) fn decrypt_reader<R: Read, O: ReadOption>(
             match (encryption, cipher_mode) {
                 (Encryption::AES, CipherMode::CBC) => {
                     let key = derive_key(s, password, key_cache, limits)?;
-                    let mut iv = vec![0; Aes256::block_size()];
+                    let mut iv = Block::<Aes256>::default();
                     reader.read_exact(&mut iv)?;
                     DecryptReader::CbcAes(DecryptCbcAes256Reader::new(reader, key.as_bytes(), &iv)?)
                 }
                 (Encryption::AES, CipherMode::CTR) => {
                     let key = derive_key(s, password, key_cache, limits)?;
-                    let mut iv = vec![0u8; Aes256::block_size()];
+                    let mut iv = Block::<Aes256>::default();
                     reader.read_exact(&mut iv)?;
                     DecryptReader::CtrAes(Ctr128BEReader::new(reader, key.as_bytes(), &iv)?)
                 }
                 (Encryption::CAMELLIA, CipherMode::CBC) => {
                     let key = derive_key(s, password, key_cache, limits)?;
-                    let mut iv = vec![0; Camellia256::block_size()];
+                    let mut iv = Block::<Camellia256>::default();
                     reader.read_exact(&mut iv)?;
                     DecryptReader::CbcCamellia(DecryptCbcCamellia256Reader::new(
                         reader,
@@ -102,7 +102,7 @@ pub(crate) fn decrypt_reader<R: Read, O: ReadOption>(
                 }
                 (Encryption::CAMELLIA, CipherMode::CTR) => {
                     let key = derive_key(s, password, key_cache, limits)?;
-                    let mut iv = vec![0u8; Camellia256::block_size()];
+                    let mut iv = Block::<Camellia256>::default();
                     reader.read_exact(&mut iv)?;
                     DecryptReader::CtrCamellia(Ctr128BEReader::new(reader, key.as_bytes(), &iv)?)
                 }
