@@ -97,7 +97,7 @@ where
     RawChunk<T>: Chunk,
     RawChunk<T>: From<RawChunk>,
 {
-    let keep_private_chunks = [crate::chunk::faCl, crate::chunk::faCe];
+    let exclude_private_chunks = [crate::chunk::faCl, crate::chunk::faCe];
     let acls = entry.acl()?;
     let mut acl = vec![];
     for (platform, entries) in acls {
@@ -110,7 +110,7 @@ where
         entry
             .extra_chunks()
             .iter()
-            .filter(|it| !keep_private_chunks.contains(&it.ty()))
+            .filter(|it| !exclude_private_chunks.contains(&it.ty()))
             .cloned(),
     );
 
