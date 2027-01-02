@@ -1,13 +1,14 @@
 use crate::{
     chunk::{Ace, AcePlatform, Flag, Identifier, OwnerType, Permission},
     cli::{
-        ArchiveFileArgs, FileOperands, PasswordArgs, SolidEntriesTransformStrategyArgs,
-        kdf_cost_limits,
+        ArchiveFileArgs, ArchiveInputArgs, FileOperands, PasswordArgs,
+        SolidEntriesTransformStrategyArgs, kdf_cost_limits,
     },
     command::{
         Command, ask_password,
         core::{
-            SplitArchiveReader, Umask, collect_split_archives, resolve_rewrite_output,
+            ArchiveEntrySource, SplitArchiveReader, Umask, collect_split_archives,
+            resolve_rewrite_output,
             rewrite::{EntryTransform, execute_archive_transform},
         },
     },
@@ -22,7 +23,7 @@ use nom::{
     character::complete::char,
     combinator::{map, opt},
 };
-use pna::{Chunk, NormalEntry, RawChunk};
+use pna::{Chunk, NormalEntry, RawChunk, ReadOptions};
 use regex::Regex;
 use std::{
     borrow::Cow,
@@ -66,7 +67,7 @@ pub(crate) struct GetAclCommand {
     #[arg(short, long, help = "List numeric user and group IDs")]
     numeric: bool,
     #[command(flatten)]
-    archive: ArchiveFileArgs,
+    archive: ArchiveInputArgs,
     #[command(flatten)]
     files: FileOperands,
     #[command(flatten)]
@@ -362,15 +363,39 @@ fn archive_get_acl(args: GetAclCommand) -> anyhow::Result<()> {
         return Ok(());
     }
     let files = args.files.files;
-    let mut globs = GlobPatterns::new(files.iter().map(|it| it.as_str()))?;
+    let globs = GlobPatterns::new(files.iter().map(|it| it.as_str()))?;
     let platforms = args.platform.into_iter().collect::<HashSet<_>>();
     let numeric_owner = args.numeric;
 
-    let mut source = SplitArchiveReader::new(collect_split_archives(args.archive.file)?)?;
     let read_options = crate::command::read_options(password.as_deref(), limits);
+    match args.archive.file {
+        Some(path) => get_acl_entries(
+            &mut SplitArchiveReader::new(collect_split_archives(path)?)?,
+            &read_options,
+            globs,
+            platforms,
+            numeric_owner,
+        ),
+        None => get_acl_entries(
+            &mut io::stdin().lock(),
+            &read_options,
+            globs,
+            platforms,
+            numeric_owner,
+        ),
+    }
+}
 
+#[hooq::hooq(anyhow)]
+fn get_acl_entries(
+    source: &mut impl ArchiveEntrySource,
+    read_options: &ReadOptions,
+    mut globs: GlobPatterns<'_>,
+    platforms: HashSet<AcePlatform>,
+    numeric_owner: bool,
+) -> anyhow::Result<()> {
     source.for_each_entry(
-        &read_options,
+        read_options,
         #[hooq::skip_all]
         |entry| {
             let entry = entry?;

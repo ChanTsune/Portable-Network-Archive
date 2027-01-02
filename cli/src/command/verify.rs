@@ -1,5 +1,5 @@
 use crate::{
-    cli::{ArchiveFileArgs, GlobalContext, PasswordArgs, kdf_cost_limits},
+    cli::{ArchiveInputArgs, GlobalContext, PasswordArgs, kdf_cost_limits},
     command::{
         Command, ask_password,
         core::{collect_split_archives, run_read_entries_readers},
@@ -16,7 +16,7 @@ use std::io;
 )]
 pub(crate) struct VerifyCommand {
     #[command(flatten)]
-    archive: ArchiveFileArgs,
+    archive: ArchiveInputArgs,
     #[arg(
         long,
         help = "Verify chunk structure and CRC32 only, without decoding entry data",
@@ -67,7 +67,23 @@ fn verify_archive(args: VerifyCommand) -> anyhow::Result<()> {
     let password = ask_password(args.password)?;
     let password = password.as_deref();
     let read_options = crate::command::read_options(password, limits);
-    let archives = collect_split_archives(&args.archive.file)?;
+    match args.archive.file {
+        Some(path) => verify_archives(collect_split_archives(path)?, fast, password, &read_options),
+        None => verify_archives(
+            std::iter::once(io::stdin().lock()),
+            fast,
+            password,
+            &read_options,
+        ),
+    }
+}
+
+fn verify_archives(
+    archives: impl IntoIterator<Item = impl io::Read>,
+    fast: bool,
+    password: Option<&[u8]>,
+    read_options: &ReadOptions,
+) -> anyhow::Result<()> {
     let mut report = VerifyReport::default();
     let mut solid_blocks = 0usize;
     let mut resyncing = false;
@@ -105,7 +121,7 @@ fn verify_archive(args: VerifyCommand) -> anyhow::Result<()> {
                                 return Ok(());
                             }
                             if let Err(err) =
-                                verify_solid(&solid, password, &read_options, &mut report)
+                                verify_solid(&solid, password, read_options, &mut report)
                             {
                                 println!("<solid block #{solid_blocks}>: FAILED ({err})");
                                 report.failed += 1;
@@ -114,7 +130,7 @@ fn verify_archive(args: VerifyCommand) -> anyhow::Result<()> {
                             }
                         }
                         ReadEntry::Normal(entry) => {
-                            verify_entry(&entry, password, &read_options, &mut report)
+                            verify_entry(&entry, password, read_options, &mut report)
                         }
                     }
                     Ok(())

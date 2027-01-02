@@ -9,6 +9,12 @@ pub(crate) trait ArchiveEntrySource {
         processor: impl FnMut(io::Result<ReadEntry<Cow<'s, [u8]>>>) -> io::Result<()>,
         allow_concatenated_archives: bool,
     ) -> io::Result<()>;
+
+    fn for_each_entry<'s>(
+        &'s mut self,
+        read_options: &ReadOptions,
+        processor: impl FnMut(io::Result<NormalEntry<Cow<'s, [u8]>>>) -> io::Result<()>,
+    ) -> io::Result<()>;
 }
 
 impl<R: io::Read> ArchiveEntrySource for R {
@@ -21,6 +27,19 @@ impl<R: io::Read> ArchiveEntrySource for R {
             std::iter::once(self),
             |entry| processor(entry.map(Into::into)),
             allow_concatenated_archives,
+        )
+    }
+
+    fn for_each_entry<'s>(
+        &'s mut self,
+        read_options: &ReadOptions,
+        mut processor: impl FnMut(io::Result<NormalEntry<Cow<'s, [u8]>>>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        super::run_process_archive_readers(
+            std::iter::once(self),
+            read_options,
+            |entry| processor(entry.map(Into::into)),
+            false,
         )
     }
 }
@@ -47,9 +66,11 @@ impl SplitArchiveReader {
             Ok(Self { files })
         }
     }
+}
 
+impl ArchiveEntrySource for SplitArchiveReader {
     #[cfg(not(feature = "memmap"))]
-    pub(crate) fn for_each_entry<'s>(
+    fn for_each_entry<'s>(
         &'s mut self,
         read_options: &ReadOptions,
         mut processor: impl FnMut(io::Result<NormalEntry<Cow<'s, [u8]>>>) -> io::Result<()>,
@@ -63,7 +84,7 @@ impl SplitArchiveReader {
     }
 
     #[cfg(feature = "memmap")]
-    pub(crate) fn for_each_entry<'s>(
+    fn for_each_entry<'s>(
         &'s mut self,
         read_options: &ReadOptions,
         processor: impl FnMut(io::Result<NormalEntry<Cow<'s, [u8]>>>) -> io::Result<()>,
@@ -74,9 +95,7 @@ impl SplitArchiveReader {
             processor,
         )
     }
-}
 
-impl ArchiveEntrySource for SplitArchiveReader {
     #[cfg(not(feature = "memmap"))]
     fn for_each_read_entry<'s>(
         &'s mut self,

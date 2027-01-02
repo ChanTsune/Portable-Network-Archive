@@ -1,8 +1,10 @@
 use crate::{
-    cli::{ArchiveFileArgs, FileOperands, PasswordArgs, kdf_cost_limits},
+    cli::{ArchiveInputArgs, FileOperands, PasswordArgs, kdf_cost_limits},
     command::{
         Command, ExitCodeError, ask_password,
-        core::{SplitArchiveReader, cmp_at_stored_precision, collect_split_archives},
+        core::{
+            ArchiveEntrySource, SplitArchiveReader, cmp_at_stored_precision, collect_split_archives,
+        },
     },
     utils::{BsdGlobMatcher, fs::is_same_file, io::streams_equal},
 };
@@ -22,7 +24,7 @@ use std::{collections::BTreeMap, fmt, fs, io, path::Path};
 #[command(group(ArgGroup::new("kdf-cost-limit").args(["limit_kdf", "no_limit_kdf"])))]
 pub(crate) struct DiffCommand {
     #[command(flatten)]
-    archive: ArchiveFileArgs,
+    archive: ArchiveInputArgs,
     #[command(flatten)]
     files: FileOperands,
     #[command(flatten)]
@@ -262,24 +264,47 @@ fn diff_archive(ctx: &crate::cli::GlobalContext, args: DiffCommand) -> anyhow::R
             args.format
         );
     }
-    let (options, mut uncompared) =
-        CompareOptions::new(args.compare, args.full_compare, args.format);
+    let (options, uncompared) = CompareOptions::new(args.compare, args.full_compare, args.format);
     if options.compares_nothing() {
         // Nothing survives to compare, so fail before prompting for a password.
         anyhow::bail!("{uncompared}");
     }
     let limits = kdf_cost_limits(args.limit_kdf);
     let password = ask_password(args.password)?;
-    let archives = collect_split_archives(&args.archive.file)?;
+    let archives = args.archive.file.map(collect_split_archives).transpose()?;
 
-    let mut globs = BsdGlobMatcher::new(args.files.files.iter().map(|s| s.as_str()));
-    let filter_enabled = !globs.is_empty();
-
+    let globs = BsdGlobMatcher::new(args.files.files.iter().map(|s| s.as_str()));
     let read_options = crate::command::read_options(password.as_deref(), limits);
-    let mut source = SplitArchiveReader::new(archives)?;
+    match archives {
+        Some(archives) => diff_entries(
+            &mut SplitArchiveReader::new(archives)?,
+            &read_options,
+            globs,
+            &options,
+            uncompared,
+        ),
+        None => diff_entries(
+            &mut io::stdin().lock(),
+            &read_options,
+            globs,
+            &options,
+            uncompared,
+        ),
+    }
+}
+
+#[hooq::hooq(anyhow)]
+fn diff_entries(
+    source: &mut impl ArchiveEntrySource,
+    read_options: &ReadOptions,
+    mut globs: BsdGlobMatcher,
+    options: &CompareOptions,
+    mut uncompared: UncomparedFields,
+) -> anyhow::Result<usize> {
+    let filter_enabled = !globs.is_empty();
     let mut diff_count = 0usize;
     source.for_each_entry(
-        &read_options,
+        read_options,
         #[hooq::skip_all]
         |entry| {
             let entry = entry?;
@@ -289,7 +314,7 @@ fn diff_archive(ctx: &crate::cli::GlobalContext, args: DiffCommand) -> anyhow::R
                 return Ok(());
             }
 
-            diff_count += compare_entry(entry, &read_options, &options, &mut uncompared)?;
+            diff_count += compare_entry(entry, read_options, options, &mut uncompared)?;
             Ok(())
         },
     )?;

@@ -231,6 +231,18 @@ pub(crate) struct ArchiveFileArgs {
 }
 
 #[derive(Args, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
+pub(crate) struct ArchiveInputArgs {
+    #[arg(
+        short = 'f',
+        long = "file",
+        value_name = "ARCHIVE",
+        help = "Archive file path (defaults to standard input)",
+        value_hint = ValueHint::FilePath
+    )]
+    pub(crate) file: Option<PathBuf>,
+}
+
+#[derive(Args, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
 pub(crate) struct FileOperands {
     #[arg(help = "Files or directories to process", value_hint = ValueHint::FilePath)]
     pub(crate) files: Vec<String>,

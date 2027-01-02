@@ -1,10 +1,14 @@
 use crate::{
-    cli::{ArchiveFileArgs, value::ChunkType},
+    cli::{ArchiveInputArgs, value::ChunkType},
     command::Command,
 };
 use clap::Parser;
 use pna::prelude::*;
-use std::{collections::HashSet, fs};
+use std::{
+    collections::HashSet,
+    fs,
+    io::{self, Read},
+};
 use tabled::{builder::Builder as TableBuilder, settings::Style as TableStyle};
 
 #[derive(Parser, Clone, Eq, PartialEq, Hash, Debug)]
@@ -49,7 +53,7 @@ pub(crate) struct ListCommand {
     )]
     exclude_ty: Vec<ChunkType>,
     #[command(flatten)]
-    archive: ArchiveFileArgs,
+    archive: ArchiveInputArgs,
     #[arg(long, action = clap::ArgAction::Help, help = "Print help")]
     help: (),
 }
@@ -63,7 +67,14 @@ impl Command for ListCommand {
 
 #[hooq::hooq(anyhow)]
 fn list_archive_chunks(args: ListCommand) -> anyhow::Result<()> {
-    let mut archive = fs::File::open(args.archive.file)?;
+    match args.archive.file.as_ref() {
+        Some(path) => list_chunks(fs::File::open(path)?, args),
+        None => list_chunks(io::stdin().lock(), args),
+    }
+}
+
+#[hooq::hooq(anyhow)]
+fn list_chunks(mut archive: impl Read, args: ListCommand) -> anyhow::Result<()> {
     let mut builder = TableBuilder::new();
     if args.header {
         builder.push_record(
