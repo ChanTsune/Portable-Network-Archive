@@ -145,9 +145,7 @@ impl Drop for SafeWriter {
         let Some(ref path) = self.temp_path else {
             return;
         };
-        if let Err(e) = fs::remove_file(path)
-            && e.kind() != io::ErrorKind::NotFound
-        {
+        if let Err(e) = crate::utils::io::ignore_not_found(fs::remove_file(path)) {
             log::warn!("Failed to clean up temp file '{}': {}", path.display(), e);
         }
     }
