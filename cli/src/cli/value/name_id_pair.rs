@@ -19,15 +19,15 @@ impl FromStr for NameIdPair {
             return Err(NameIdParseError::Empty);
         }
         if let Some((name, id_str)) = s.split_once(':') {
-            let name = if name.is_empty() {
-                None
-            } else {
-                Some(name.to_string())
-            };
             let id = if id_str.is_empty() {
                 None
             } else {
                 Some(id_str.parse::<u32>().map_err(NameIdParseError::InvalidId)?)
+            };
+            let name = if name.is_empty() {
+                None
+            } else {
+                Some(name.to_string())
             };
             if name.is_none() && id.is_none() {
                 return Err(NameIdParseError::Empty);
