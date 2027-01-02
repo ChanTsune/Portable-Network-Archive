@@ -74,12 +74,9 @@ pub fn skip_chunk(bytes: &[u8]) -> io::Result<(ChunkType, &[u8])> {
         .ok_or(io::ErrorKind::UnexpectedEof)?;
     let ty = ChunkType::new(*ty)?;
 
-    let (_, bytes) = bytes
-        .split_at_checked(length as usize)
-        .ok_or(io::ErrorKind::UnexpectedEof)?;
-
-    let (_, bytes) = bytes
-        .split_first_chunk::<{ mem::size_of::<u32>() }>()
+    let bytes = (length as usize)
+        .checked_add(mem::size_of::<u32>())
+        .and_then(|skip| bytes.get(skip..))
         .ok_or(io::ErrorKind::UnexpectedEof)?;
 
     Ok((ty, bytes))
