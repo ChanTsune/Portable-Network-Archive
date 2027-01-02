@@ -195,53 +195,23 @@ pub(crate) fn has_parent_dir_component(s: &str) -> bool {
 /// detect path traversal, or use [`is_unsafe_link_path`] which combines both.
 fn strip_absolute_path_bsdtar(path: &str) -> (&str, bool) {
     let mut rest = path;
-    let mut had_root = false;
-
     if matches_windows_api_prefix(rest) {
-        if matches_unc_api_prefix(rest) {
-            rest = &rest[8..];
+        rest = if matches_unc_api_prefix(rest) {
+            &rest[8..]
         } else {
-            rest = &rest[4..];
-        }
-        had_root = true;
+            &rest[4..]
+        };
     }
-
     loop {
-        let mut advanced = false;
-
-        if is_drive_letter_prefix(rest) {
-            rest = &rest[2..];
-            had_root = true;
-            advanced = true;
-        }
-
-        while let Some(sep) = rest.chars().next() {
-            if !is_path_separator(sep) {
-                break;
-            }
-
-            let bytes = rest.as_bytes();
-            if 4 <= bytes.len()
-                && bytes[1] == b'.'
-                && bytes[2] == b'.'
-                && is_path_separator(bytes[3] as char)
-            {
-                rest = &rest[3..];
-            } else if 3 <= bytes.len() && bytes[1] == b'.' && is_path_separator(bytes[2] as char) {
-                rest = &rest[2..];
-            } else {
-                rest = &rest[1..];
-            }
-            had_root = true;
-            advanced = true;
-        }
-
-        if !advanced {
-            break;
-        }
+        rest = match rest.as_bytes() {
+            [letter, b':', ..] if letter.is_ascii_alphabetic() => &rest[2..],
+            [b'/' | b'\\', b'.', b'.', b'/' | b'\\', ..] => &rest[3..],
+            [b'/' | b'\\', b'.', b'/' | b'\\', ..] => &rest[2..],
+            [b'/' | b'\\', ..] => &rest[1..],
+            _ => break,
+        };
     }
-
-    (rest, had_root)
+    (rest, path.len() != rest.len())
 }
 
 #[inline]
@@ -264,12 +234,6 @@ fn matches_unc_api_prefix(path: &str) -> bool {
         && matches!(bytes[5], b'N' | b'n')
         && matches!(bytes[6], b'C' | b'c')
         && is_path_separator(bytes[7] as char)
-}
-
-#[inline]
-fn is_drive_letter_prefix(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    2 <= bytes.len() && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 #[inline]
